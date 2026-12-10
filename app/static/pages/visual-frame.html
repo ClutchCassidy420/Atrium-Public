@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Interactive visual</title>
+<!--
+  Host page for an interactive visual written by the agent (a ```widget block in chat). See app/static/pages/visuals.js.
+  The chat loads this page in <iframe sandbox="allow-scripts"> (no same-origin), so the visual runs in an opaque origin: it cannot
+  read cookies, call the API or touch the chat page. The server sends this one file with its own content policy (app/main.py):
+  inline scripts and styles only, no network of any kind, and its own "sandbox allow-scripts" in case it is opened directly.
+  The chat posts the visual's HTML here once; this page writes it in, plus a small script that reports the height so the frame fits.
+-->
+</head>
+<body>
+<script>
+(function () {
+  "use strict";
+  var done = false;
+  // reports the height of the visual's own content (a wrapper around it, so nothing else a browser adds to the page counts)
+  var SIZE = "<scr" + "ipt>(function(){var last=0;function s(){var b=document.getElementById('atrium-visual-root');if(!b)return;" +
+    "var h=Math.ceil(b.getBoundingClientRect().bottom+(window.scrollY||0)+6);" +
+    "if(h!==last){last=h;parent.postMessage({type:'atrium-visual-height',h:h},'*');}}" +
+    "document.addEventListener('DOMContentLoaded',function(){s();var b=document.getElementById('atrium-visual-root');if(b&&window.ResizeObserver)new ResizeObserver(s).observe(b);});" +
+    "window.addEventListener('load',s);setTimeout(s,50);setTimeout(s,500);})();</scr" + "ipt>";
+  window.addEventListener("message", function (ev) {
+    if (done || ev.source !== window.parent) return;
+    var d = ev.data;
+    if (!d || d.type !== "atrium-visual" || typeof d.html !== "string" || d.html.length > 200000) return;
+    done = true;
+    var css = typeof d.css === "string" ? d.css.replace(/<\/style/gi, "") : "";
+    document.open();
+    document.write("<!doctype html><html><head><meta charset=\"utf-8\"><style>" + css + "</style>" + SIZE + "</head><body><div id=\"atrium-visual-root\" style=\"display:flow-root\">" + d.html + "</div></body></html>");
+    document.close();
+  });
+  window.parent.postMessage({ type: "atrium-visual-ready" }, "*");
+})();
+</script>
+</body>
+</html>

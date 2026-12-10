@@ -1,0 +1,97 @@
+/* Session list shared by Chat and Agentic coding (sessionlist.js). Dense, quiet rows in the style of a desktop coding app's sidebar. */
+.asl-side { --asl-fg: var(--color-foreground, #e6e9ff); --asl-muted: var(--color-muted-foreground, #8b94b8); --asl-hover: rgba(255, 255, 255, 0.05);
+  --asl-on: rgba(255, 255, 255, 0.09); --asl-line: var(--color-border, rgba(var(--line-rgb, 120, 160, 255), 0.14));
+  display: flex; flex-direction: column; gap: 0.35rem; min-height: 0; font-size: 0.86rem; color: var(--asl-fg); }
+.asl-svg { flex: none; width: 15px; height: 15px; }
+
+/* the action list at the top: New, Search, Filter */
+.asl-actions { display: flex; flex-direction: column; gap: 1px; padding-bottom: 0.35rem; }
+.asl-action { display: flex; align-items: center; gap: 0.6rem; width: 100%; padding: 0.38rem 0.5rem; font: inherit; font-size: 0.86rem; color: var(--asl-fg);
+  text-align: left; background: none; border: 0; border-radius: 7px; cursor: pointer; }
+.asl-action .asl-svg { color: var(--asl-muted); }
+.asl-action:hover:not(:disabled), .asl-action-on { background: var(--asl-hover); }
+.asl-action-on .asl-svg { color: var(--asl-fg); }
+.asl-action:disabled { opacity: 0.45; cursor: not-allowed; }
+.asl-action-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asl-badge { padding: 0 0.45rem; font-size: 0.7rem; color: var(--asl-muted); border: 1px solid var(--asl-line); border-radius: 999px; }
+
+/* search box and filter panel, shown only when asked for */
+.asl-search { width: 100%; box-sizing: border-box; padding: 0.38rem 0.6rem; font: inherit; font-size: 0.84rem; color: inherit; border: 1px solid var(--asl-line);
+  border-radius: 7px; background: rgba(0, 0, 0, 0.25); }
+.asl-search:focus { outline: none; border-color: rgba(var(--primary-rgb, 139, 123, 255), 0.7); }
+.asl-panel { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.55rem; border: 1px solid var(--asl-line); border-radius: 9px; background: rgba(0, 0, 0, 0.22); }
+.asl-panel-label { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--asl-muted); }
+.asl-choices { display: flex; gap: 2px; padding: 2px; border-radius: 7px; background: rgba(0, 0, 0, 0.3); }
+.asl-choice { flex: 1; padding: 0.25rem 0.4rem; font: inherit; font-size: 0.76rem; color: var(--asl-muted); background: none; border: 0; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+.asl-choice:hover { color: var(--asl-fg); }
+.asl-choice[aria-pressed="true"] { color: var(--asl-fg); background: var(--asl-on); }
+.asl-select { width: 100%; padding: 0.3rem 0.45rem; font: inherit; font-size: 0.8rem; color: var(--asl-fg); color-scheme: dark; border: 1px solid var(--asl-line); border-radius: 6px; background: var(--surface-deep, #0a1428); }
+.asl-mini { padding: 0.2rem 0.55rem; font: inherit; font-size: 0.74rem; font-weight: 600; color: var(--asl-fg); border: 1px solid var(--asl-line); border-radius: 6px; background: var(--asl-hover); cursor: pointer; }
+.asl-mini:hover:not(:disabled) { background: var(--asl-on); }
+.asl-mini:disabled { opacity: 0.45; cursor: not-allowed; }
+.asl-danger { color: #ff9aae; }
+.asl-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; padding: 0.45rem 0.5rem; font-size: 0.76rem; color: var(--asl-muted); border: 1px solid var(--asl-line); border-radius: 8px; }
+.asl-bulk > span:first-child { flex: 1; }
+
+/* groups (a project, a channel, a day) */
+.asl-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.55rem; padding-bottom: 0.5rem; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.16) transparent; }
+.asl-group { display: flex; flex-direction: column; gap: 1px; }
+.asl-group-head { display: flex; align-items: center; gap: 0.1rem; padding-right: 0.2rem; }
+.asl-group-btn { display: inline-flex; align-items: center; gap: 0.25rem; min-width: 0; flex: 1; padding: 0.3rem 0.5rem; font: inherit; font-size: 0.78rem; font-weight: 600;
+  color: var(--asl-muted); text-align: left; background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.asl-group-btn:hover { color: var(--asl-fg); }
+.asl-group-on .asl-group-btn { color: var(--asl-fg); }
+.asl-group-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asl-group-chev { display: inline-flex; transform: rotate(-90deg); transition: transform 0.12s ease; }
+.asl-group-chev .asl-svg, .asl-chev .asl-svg { width: 13px; height: 13px; }
+.asl-group-head .asl-more, .asl-group-head .asl-icon-btn { opacity: 0; }
+.asl-group-head:hover .asl-more, .asl-group-head:hover .asl-icon-btn, .asl-group-head .asl-more:focus-visible, .asl-group-head .asl-icon-btn:focus-visible,
+.asl-group-head .asl-more[aria-expanded="true"] { opacity: 1; }
+.asl-chev-open { transform: none; }
+.asl-empty { margin: 0.1rem 0; padding: 0.2rem 0.55rem; font-size: 0.78rem; color: var(--asl-muted); }
+
+/* one session: a single line that truncates */
+.asl-node { display: flex; flex-direction: column; }
+.asl-row { position: relative; display: flex; align-items: center; gap: 0.25rem; min-height: 1.95rem; padding-right: 0.3rem; border-radius: 7px; }
+.asl-row:hover, .asl-row-menu { background: var(--asl-hover); }
+.asl-row.asl-on { background: var(--asl-on); }
+.asl-open { flex: 1; min-width: 0; display: flex; align-items: center; padding: 0.32rem 0.25rem 0.32rem 0.2rem; font: inherit; font-size: 0.86rem; color: inherit; text-align: left;
+  background: none; border: 0; cursor: pointer; }
+.asl-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asl-on .asl-title { font-weight: 600; }
+.asl-chev { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 1.3rem; height: 1.3rem; padding: 0; color: var(--asl-muted);
+  background: none; border: 0; border-radius: 5px; cursor: pointer; transform: rotate(-90deg); transition: transform 0.12s ease; }
+.asl-chev.asl-chev-open { transform: none; }
+.asl-chev:hover { color: var(--asl-fg); background: var(--asl-on); }
+.asl-link { flex: none; display: inline-flex; align-items: center; gap: 0.15rem; font-size: 0.74rem; color: rgba(var(--primary-rgb, 139, 123, 255), 0.95); }
+.asl-link .asl-svg { width: 14px; height: 14px; }
+.asl-meta { flex: none; font-size: 0.72rem; color: var(--asl-muted); white-space: nowrap; }
+.asl-more, .asl-icon-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; padding: 0; color: var(--asl-muted);
+  background: none; border: 0; border-radius: 5px; cursor: pointer; }
+.asl-row .asl-more { width: 0; overflow: hidden; opacity: 0; }                 /* out of sight until the row is hovered or focused, but still reachable by keyboard */
+.asl-more:hover, .asl-icon-btn:hover { color: var(--asl-fg); background: var(--asl-on); }
+.asl-row:hover .asl-more, .asl-row-menu .asl-more, .asl-row:focus-within .asl-more { width: 1.5rem; opacity: 1; }
+.asl-row:hover .asl-meta, .asl-row-menu .asl-meta, .asl-row:focus-within .asl-meta { display: none; }
+.asl-check { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 1.05rem; height: 1.05rem; margin-left: 0.25rem; padding: 0; color: #0a0d1c;
+  border: 1px solid var(--asl-line); border-radius: 4px; background: rgba(0, 0, 0, 0.3); cursor: pointer; }
+.asl-check .asl-svg { width: 11px; height: 11px; }
+.asl-check-on { background: var(--color-accent, #3dd6f5); border-color: transparent; }
+.asl-sel { background: rgba(var(--primary-rgb, 139, 123, 255), 0.12); }
+.asl-row-edit { padding: 0.15rem 0.3rem; }
+.asl-rename { width: 100%; padding: 0.25rem 0.45rem; font: inherit; font-size: 0.84rem; color: inherit; border: 1px solid rgba(var(--primary-rgb, 139, 123, 255), 0.7); border-radius: 6px; background: rgba(0, 0, 0, 0.3); }
+.asl-confirm { flex-wrap: wrap; gap: 0.4rem; padding: 0.4rem 0.5rem; font-size: 0.78rem; background: rgba(255, 92, 122, 0.08); }
+.asl-confirm-btns { display: inline-flex; gap: 0.3rem; }
+
+/* a row's ⋯ menu */
+.asl-menu { display: flex; flex-direction: column; margin: 2px 0.3rem 4px; padding: 3px; border: 1px solid var(--asl-line); border-radius: 8px; background: var(--surface-deep, #0e1224);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
+.asl-menu-item { padding: 0.32rem 0.55rem; font: inherit; font-size: 0.8rem; color: var(--asl-fg); text-align: left; background: none; border: 0; border-radius: 5px; cursor: pointer; }
+.asl-menu-item:hover { background: var(--asl-on); }
+.asl-menu-item.asl-danger { color: #ff9aae; }
+
+/* touch screens have no hover: keep the menus reachable */
+@media (hover: none) {
+  .asl-row .asl-more, .asl-group-head .asl-more, .asl-group-head .asl-icon-btn { width: 1.5rem; opacity: 1; }
+  .asl-row .asl-meta { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .asl-chev, .asl-group-chev { transition: none; } }
