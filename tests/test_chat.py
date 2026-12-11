@@ -323,8 +323,7 @@ def test_bad_input_is_refused_before_anything_is_started(chat):
 def test_the_browser_rules_allow_recorded_audio_and_nothing_wild(chat):
     csp = chat.get("/login").headers["content-security-policy"]
     assert "media-src 'self' blob:" in csp and "img-src 'self' data: blob:" in csp
-    assert "unsafe-eval" not in csp.replace("wasm-unsafe-eval", "") and "script-src 'self' 'wasm-unsafe-eval';" in csp      # scripts stay same-origin only (WebAssembly decoding aside); only styles may be inline
-    assert "script-src 'self' 'wasm-unsafe-eval'" in csp
+    assert "unsafe-eval" not in csp and "script-src 'self';" in csp
 
 
 def test_chat_page_is_registered_in_the_agent_section(chat):
