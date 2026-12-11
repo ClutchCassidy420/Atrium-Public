@@ -145,7 +145,6 @@ def test_person_rules_apply_to_existing_sessions_and_inherit_when_cleared(make):
     ("skills", ("/skills",), "/api/plugins/atrium-skills/list", ("POST", "/api/plugins/atrium-skills/skill")),
     ("workflows", ("/workflows", "/agent-workflows"), "/api/plugins/atrium-workflows/jobs",
      ("POST", "/api/plugins/atrium-workflows/jobs/test-job/run")),
-    ("room", ("/room", "/agent-room"), "/api/plugins/atrium-room/rooms", ("POST", "/api/plugins/atrium-room/rooms")),
 ])
 def test_stored_user_grant_cannot_expose_owner_data(make, cfg, page, urls, read, write):
     cfg.nextcloud_url = "http://127.0.0.1:8190"

@@ -181,10 +181,8 @@
 
   function Cloud() {
     var e_ = useState(null), eng = e_[0], setEng = e_[1];
-    var r_ = useState(null), room = r_[0], setRoom = r_[1];
     useEffect(function () {
       fetchJSON("/api/plugins/atrium-mission/engine").then(setEng).catch(function () { /* optional */ });
-      fetchJSON("/api/plugins/atrium-room/models").then(setRoom).catch(function () { /* optional */ });
     }, []);
     var cloud = eng && eng.engine === "claude";
     return h("div", { className: "ats-card" },
@@ -192,8 +190,6 @@
       h("div", { className: "ats-row" }, h("div", { className: "ats-row-text" }, h("div", { className: "ats-row-t" }, "Engine for chats from the app"),
         h("div", { className: "ats-note" }, !eng ? "Loading…" : cloud ? "Claude in the cloud (" + (eng.seconds_left == null ? "until switched back" : Math.max(1, Math.round(eng.seconds_left / 60)) + " min left") + ")" : "Local: your own GPUs. Nothing leaves the server.")),
         h("button", { type: "button", className: "ats-btn", onClick: function () { window.location.hash = "persona"; } }, "Change in Persona")),
-      room && room.today ? h("div", { className: "ats-row" }, h("div", { className: "ats-row-text" }, h("div", { className: "ats-row-t" }, "Claude in the Room today"),
-        h("div", { className: "ats-note" }, room.today.calls + " of " + room.daily_limit + " replies · " + fmtK(room.today.in) + " tokens in, " + fmtK(room.today.out) + " out"))) : null,
       h("div", { className: "ats-note" }, "Costs are billed by Anthropic; see your Anthropic console for the real numbers."));
   }
 
@@ -216,7 +212,7 @@
     }
     return h("div", { className: "ats-card" },
       h("div", { className: "ats-h" }, "Your agent's name"),
-      h("div", { className: "ats-note" }, "What you call your agent. It appears on every page, in notifications and in the Room. Letters, numbers, spaces, dots, apostrophes and hyphens; up to 40 characters."),
+      h("div", { className: "ats-note" }, "What you call your agent. It appears on every page, in notifications. Letters, numbers, spaces, dots, apostrophes and hyphens; up to 40 characters."),
       !data ? h(window.__APP_UI__.kit.Loading, { label: "Loading…" }) : h("div", { className: "ats-inline" },
         h("input", { type: "text", className: "ats-input", value: val, maxLength: 40, onChange: function (e) { setVal(e.target.value); } }),
         h("button", { type: "button", className: "ats-btn", disabled: !val.trim() || val.trim() === data.name, onClick: save }, "Save")),

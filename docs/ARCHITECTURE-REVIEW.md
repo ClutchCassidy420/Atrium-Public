@@ -4,8 +4,7 @@ Written 2026-11-22, completed 2026-11-23. Scope: the standalone layout (`app/`, 
 
 **How it was done, and its limits.** I read `main.py`, `auth.py`, `users.py`, `hermes.py`, the shared parts of every `*_backend.py`, the chat
 routes, uploads and push code, the memory scan and the mail connection code, and searched the rest by pattern. I measured before and after
-where I changed something. I did not read `pages/chat/index.js` (1.7k lines) or `pages/avatar/orb.js` (1.5k lines) line by line, and I did
-not review `pages/live/engine.js`, which is a prebuilt third-party bundle (Three.js and TalkingHead, listed in `THIRD_PARTY_NOTICES.md`).
+where I changed something. I did not read `pages/chat/index.js` (1.7k lines) or `pages/avatar/orb.js` (1.5k lines) line by line.
 Nothing here was load-tested; the scalability section is reasoning from the code, labelled as such.
 
 ## 1. Architecture breakdown

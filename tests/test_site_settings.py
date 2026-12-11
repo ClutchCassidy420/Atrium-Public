@@ -41,16 +41,16 @@ def test_site_overrides_and_restart_boundary(make, cfg):
 
 
 def test_overlay_page_may_take_a_disabled_core_pages_address(make, cfg):
-    # an install hides the core Room page and puts its own placeholder at /room
+    # an install hides the core Kanban page and puts its own placeholder at /kanban
     import json
     (cfg.instance_dir / "pages.d").mkdir(parents=True, exist_ok=True)
     (cfg.instance_dir / "pages.d" / "local.json").write_text(json.dumps([{
-        "id": "room-soon", "path": "/room", "label": "Room", "plugin": "room-soon", "scripts": ["/static/x.js"]}]))
-    cfg.pages_disabled = ["room"]
+        "id": "kanban-soon", "path": "/kanban", "label": "Kanban", "plugin": "kanban-soon", "scripts": ["/static/x.js"]}]))
+    cfg.pages_disabled = ["kanban"]
     client = make()                                       # starts without "repeats an id or a path"
     login(client)
     site = client.get(SITE).json()
-    assert "room" in site["pages"]                        # still offered in Site, so it can be switched on later
+    assert "kanban" in site["pages"]                        # still offered in Site, so it can be switched on later
     # switching the core page back on would clash with the placeholder: refused, so the next start can't fail
     clash = client.put(SITE, json=dict(site["values"], pages_disabled=[]))
     assert clash.status_code == 422

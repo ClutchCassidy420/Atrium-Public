@@ -85,21 +85,21 @@ const PAGES = [P("home", "Home", "", 0), P("chat", "Chat", "Agent", 10), P("memo
 
   // 6. a folder inside a section: "Chat" holds three pages, opens on its own, and opens by itself on one of its pages
   const SUB = (id, label, order) => Object.assign(P(id, label, "Agent", order), { subgroup: "Chat" });
-  const FP = [P("home", "Home", "", 0), SUB("chat", "Casual chat", 10), SUB("code", "Agentic coding", 11), SUB("live", "Live agent", 12), P("memory", "Memory", "Agent", 20)];
+  const FP = [P("home", "Home", "", 0), SUB("chat", "Casual chat", 10), SUB("code", "Agentic coding", 11), P("memory", "Memory", "Agent", 20)];
   w = boot("https://app.test/", FP, ["Agent"]);
   await new Promise((r) => setTimeout(r, 50));
   d = w.document;
   const folder = d.querySelector(".vn-folder");
   assert(folder, "the folder exists");
   assert.strictEqual(folder.querySelector(".vn-group-btn .vn-lt").textContent, "Chat");
-  assert.strictEqual([...folder.querySelectorAll("a")].map((a) => a.querySelector(".vn-lt").textContent).join(","), "Casual chat,Agentic coding,Live agent");
+  assert.strictEqual([...folder.querySelectorAll("a")].map((a) => a.querySelector(".vn-lt").textContent).join(","), "Casual chat,Agentic coding");
   assert.strictEqual([...d.querySelectorAll(".vn-sub")][0].lastElementChild.querySelector(".vn-lt").textContent, "Memory", "the folder sits where its first page sorts, Memory after it");
   assert(!folder.classList.contains("vn-open"));
   folder.querySelector(".vn-group-btn").dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
   assert(folder.classList.contains("vn-open") && folder.querySelector(".vn-group-btn").getAttribute("aria-expanded") === "true");
   assert.strictEqual(JSON.parse(w.localStorage.getItem("nav.open"))["Agent/Chat"], true);
   w.close();
-  w = boot("https://app.test/live", FP, ["Agent"]);
+  w = boot("https://app.test/code", FP, ["Agent"]);
   await new Promise((r) => setTimeout(r, 50));
   assert(w.document.querySelector(".vn-folder").classList.contains("vn-open") && w.document.querySelector(".vn-group").classList.contains("vn-open"), "on a page inside the folder, both open");
   w.close();

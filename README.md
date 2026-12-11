@@ -34,8 +34,7 @@ python demo/run_demo.py
 Open <http://127.0.0.1:8770> and sign in as `demo` / `demo-demo-demo`. Everything the demo creates lives in `demo/.demo-data/`
 and is rebuilt on every start. Nothing real is read or sent anywhere.
 
-Pages that need extra services are not part of the demo: the Live agent (a 3D character file), the coding workspace (its sidecar),
-the Room (a model key), Email, Files and Calendar (a mailbox and a Nextcloud) and Media (a Jellyfin or Emby server).
+Pages that need extra services are not part of the demo: the coding workspace (its sidecar), Email, Files and Calendar (a mailbox and a Nextcloud) and Media (a Jellyfin or Emby server).
 
 ## What is in it
 
@@ -48,7 +47,6 @@ the Room (a model key), Email, Files and Calendar (a mailbox and a Nextcloud) an
 - **Email, Files and Calendar** (optional): a mailbox over IMAP and SMTP (one for the install, or each person connects their own, up to five), with images blocked until you choose to show them; and Nextcloud files and calendar over WebDAV and CalDAV, with a reminder you can set on an event.
 - **Media** (optional): each person connects their own Jellyfin or Emby server and plays video and music in the page, with a continue-watching banner.
 - **Chat extras**: emoji reactions from people and from the agent, and a UI kit (tables, dialogs, toasts) that new pages share.
-- **Live agent**: the agent on a 3D stage that speaks with lip-sync (bring your own character file).
 - **Settings, Persona, Avatar, Systems**, notifications, and an optional approval gate for actions you want to confirm.
 - **Server actions** (optional): install package updates, update Docker container groups (with a restore point, an automatic rollback if the new build is unhealthy, and a roll back button), reboot or shut down the machine from Settings, with confirmations and a cancel countdown, through a small helper that runs on the host (`host/`).
 

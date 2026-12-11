@@ -1,4 +1,4 @@
-/* The 3D character's reactions to what happens (shared by the Live agent page and the chat's 3D companion).
+/* The 3D character's reactions to what happens .
    She notices: you send a message, work starts, an approval is needed, a job finishes, a failure (one failure: a wince; failing again within ten
    minutes: she bangs the desk or shakes the laptop and swears, a bit more each time), an answer arrives, and you coming back after a while away.
    Adapted from the Atrium Loom Mission Control hero. Usage:

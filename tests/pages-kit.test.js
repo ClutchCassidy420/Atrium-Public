@@ -12,7 +12,6 @@ const PAGES = [
   ["kanban", ["pages/kanban/index.js"]],
   ["systems", ["pages/systems.js"]],
   ["workflows", ["pages/workflows/index.js"]],
-  ["room", ["pages/room/index.js"]],
   ["mail", ["pages/mail/index.js"]],
 ];
 

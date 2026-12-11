@@ -10,11 +10,6 @@ can see what you rely on and under which licences.
 | --- | --- | --- | --- |
 | [React](https://react.dev) and React DOM 18 | `app/static/vendor/` (licence in `REACT-LICENSE.txt`) | The page framework | MIT |
 | [xterm.js](https://github.com/xtermjs/xterm.js) | `app/static/vendor/xterm/` (licence in `LICENSE` there) | The terminal in the coding workspace | MIT |
-| [TalkingHead](https://github.com/met4citizen/TalkingHead) | built into `app/static/pages/live/engine.js` | Moving a 3D character's lips, face and body to speech | MIT |
-| [Three.js](https://threejs.org) | built into `app/static/pages/live/engine.js` | Drawing the 3D character in the browser | MIT |
-
-The licence texts for the two libraries inside `engine.js` are in `app/static/pages/live/engine.LICENSE.txt`. No 3D character,
-animation clip, font or image from anyone else is included; the mascot and scenes are drawn in code.
 
 ## Python libraries (installed with `pip`, not bundled)
 
@@ -32,7 +27,7 @@ animation clip, font or image from anyone else is included; the mascot and scene
 | --- | --- | --- |
 | [Hermes Agent](https://github.com/NousResearch/hermes-agent) | The agent itself, its API server and dashboard | MIT |
 | A text-to-speech server such as [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) | Reading replies aloud (optional) | Apache-2.0 |
-| [Anthropic API](https://www.anthropic.com/) | Optional cloud model for a chat or a Room turn | Service, under Anthropic's terms; you supply your own key |
+| [Anthropic API](https://www.anthropic.com/) | Optional cloud model for chat | Service, under Anthropic's terms; you supply your own key |
 | Web Push services run by browser makers | Delivering notifications to your phone or computer | Services, under their own terms |
 
 ## Trademarks

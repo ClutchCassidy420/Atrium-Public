@@ -285,11 +285,11 @@ def make_app(cfg: configmod.Config | None = None, hermes: Hermes | None = None, 
         resp.headers["Referrer-Policy"] = "same-origin"      # "no-referrer" would make browsers send "Origin: null"
         resp.headers["X-Frame-Options"] = "DENY"
         # strict by default; audio and images made in the browser (recording, read-aloud, picture previews, the 3D stage's textures) are the only extras.
-        # 'wasm-unsafe-eval' lets the 3D stage's model decoder (WebAssembly) run; it does not allow eval() or inline scripts. Inline styles are
+        # Inline styles are
         # allowed because the terminal library sets them (styles cannot run code).
         # a response that already carries a sandbox policy (a file shown in the browser) keeps it: it is stricter than this one
         if not resp.headers.get("content-security-policy", "").startswith("sandbox"):
-            resp.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+            resp.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; "
                                                        "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
         if path == VISUAL_FRAME:
             # the host page for interactive visuals in chat (static/pages/visuals.js): it may be framed by this site only, runs

@@ -13,8 +13,8 @@ from users import UserError
 
 DEFAULT_PAGES = {"chat": "Chat", "mail": "Mail", "media": "Media", "settings": "Settings basics"}
 USER_PAGES = DEFAULT_PAGES | {"files": "Files", "calendar": "Calendar"}
-OWNER_PAGES = {"systems", "code", "live", "people", "server", "site", "approvals"}
-OWNER_DATA_PAGES = {"kanban", "memory", "skills", "workflows", "room"}
+OWNER_PAGES = {"systems", "code", "people", "server", "site", "approvals"}
+OWNER_DATA_PAGES = {"kanban", "memory", "skills", "workflows"}
 SECTIONS = {"memory": "Memory", "skills": "Skills"}
 API_PAGES = {
     "/api/plugins/atrium-chat": "chat", "/api/auth/me": "chat", "/api/sessions": "chat",
@@ -22,7 +22,7 @@ API_PAGES = {
     "/api/mail": "mail", "/api/mail-image": "mail", "/api/media": "media",
     "/api/theme": "settings", "/api/themes": "settings", "/api/overview": "home", "/api/home": "home",
     "/api/plugins/atrium-memory": "memory", "/api/plugins/atrium-skills": "skills",
-    "/api/plugins/atrium-workflows": "workflows", "/api/plugins/atrium-room": "room",
+    "/api/plugins/atrium-workflows": "workflows",
     "/api/kanban": "kanban", "/api/nextcloud/files": "files", "/api/nextcloud/events": "calendar",
     "/api/nextcloud/status": "calendar",
 }

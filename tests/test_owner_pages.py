@@ -202,58 +202,7 @@ def test_a_scheduler_that_is_down_is_reported_not_crashed(make, cfg, tmp_path):
     assert c.post("/api/plugins/atrium-workflows/jobs/%012x/pause" % 0xA1, headers=H).status_code in (404, 503)
 
 
-# --- Room: a talk-only group chat with the local agent and a cloud model -------------------------------------------------
-
-@pytest.fixture()
-def owner_live(owner):
-    """The test client with one long-lived event loop, so the room's background replies keep running between requests."""
-    with owner:
-        yield owner
-
-
-def _wait_room(c, rid, messages=0):
-    import time as _t
-    for _ in range(200):
-        r = c.get("/api/plugins/atrium-room/rooms/" + rid).json()
-        if not r["running"] and len(r["messages"]) >= messages:       # not running AND the turn's messages are in (the run may not have started yet)
-            return r
-        _t.sleep(0.05)
-    raise AssertionError("room never finished")
-
-
-def test_room_talks_and_hands_back(owner_live, monkeypatch):
-    owner = owner_live
-    import room_backend
-    asked = []
-    monkeypatch.setattr(room_backend, "_ask_agent_sync", lambda m: (asked.append("agent") or "I think so. @claude what do you say?", 10, 5))
-    monkeypatch.setattr(room_backend, "_ask_claude_sync", lambda m, model: (asked.append("claude:" + model) or "Agreed.", 100, 20))
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    assert owner.get("/api/plugins/atrium-room/models").json()["claude_available"] is True
-    rid = owner.post("/api/plugins/atrium-room/rooms", json={"title": "Plans"}, headers=H).json()["id"]
-    assert owner.post("/api/plugins/atrium-room/rooms/%s/send" % rid, json={"text": "@Robo should we?"}, headers=H).json() == {"ok": True}
-    room = _wait_room(owner, rid, messages=4)
-    assert [m["who"] for m in room["messages"]] == ["system", "owner", "agent", "claude"]
-    assert asked == ["agent", "claude:claude-sonnet-5-5"]
-    assert room["usage"] == {"in": 100, "out": 20}
-    assert owner.get("/api/plugins/atrium-room/models").json()["today"]["calls"] == 1
-    assert owner.post("/api/plugins/atrium-room/rooms/%s/save" % rid, headers=H).json()["path"].startswith("Rooms/")
-    assert list((owner.home / "obsidian-vault" / "Rooms").glob("*.md"))
-    assert owner.post("/api/plugins/atrium-room/rooms/%s/delete" % rid, json={}, headers=H).status_code == 400
-    assert owner.post("/api/plugins/atrium-room/rooms/%s/delete" % rid, json={"confirm": True}, headers=H).status_code == 200
-    assert owner.get("/api/plugins/atrium-room/rooms").json()["rooms"] == []
-
-
-def test_room_is_for_owners_and_claude_has_a_daily_limit(owner_live, monkeypatch):
-    owner = owner_live
-    import room_backend
-    monkeypatch.setattr(room_backend, "_ask_agent_sync", lambda m: ("PASS", 0, 0))
-    monkeypatch.setattr(room_backend, "DAILY_CLAUDE_CALLS", 0)
-    rid = owner.post("/api/plugins/atrium-room/rooms", json={}, headers=H).json()["id"]
-    owner.post("/api/plugins/atrium-room/rooms/%s/send" % rid, json={"text": "@claude hello"}, headers=H)
-    room = _wait_room(owner, rid)
-    assert "limit" in room["messages"][-1]["text"]
-    owner.as_("bob", PW2, "10.7.0.9")
-    assert owner.get("/api/plugins/atrium-room/rooms").status_code == 403
-    assert owner.get("/room").status_code == 403
-    owner.as_("alice", PW, "10.7.0.10")
-    assert owner.get("/agent-room").headers["location"] == "/room"
+def test_removed_pages_and_room_api_return_not_found(owner):
+    for path in ("/live", "/room", "/agent-room", "/api/plugins/atrium-room/models"):
+        assert owner.get(path).status_code == 404
+    assert owner.get("/api/plugins/atrium-avatar/status").status_code == 404
