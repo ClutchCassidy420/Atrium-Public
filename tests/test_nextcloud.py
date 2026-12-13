@@ -115,13 +115,13 @@ def test_writes_from_another_origin_are_refused(dav):
 
 # ---------------------------------------------------------------- calendar text handling
 
-ICS = ("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u1\r\nDTSTART;TZID=America/Chicago:20261125T090000\r\nDTEND;TZID=America/Chicago:20261125T100000\r\n"
+ICS = ("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u1\r\nDTSTART;TZID=Europe/Berlin:20261125T090000\r\nDTEND;TZID=Europe/Berlin:20261125T100000\r\n"
        "SUMMARY:Dentist\\, 9am\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:u2\r\nDTSTART;VALUE=DATE:20261126\r\nSUMMARY:Holiday\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
 
 
 def test_events_are_parsed_with_zones_and_all_day():
     a, b = nc._parse_event(ICS)
-    assert a["title"] == "Dentist, 9am" and a["start"] == "2026-11-25T15:00:00Z" and a["all_day"] is False
+    assert a["title"] == "Dentist, 9am" and a["start"] == "2026-11-25T08:00:00Z" and a["all_day"] is False
     assert b["all_day"] is True and b["start"] == "2026-11-26"
 
 
@@ -361,7 +361,7 @@ def test_unticking_remind_removes_only_the_15_minute_alarm(dav):
 def test_ticking_remind_on_an_edit_keeps_exactly_one_alarm_and_the_event_text(dav):
     sent = _put_body(dav, _alarm_ics(), remind=True)
     assert sent.count("TRIGGER:-PT15M") == 1
-    plain = _put_body(dav, ICS.replace("DTSTART;TZID=America/Chicago:20261125T090000", "DTSTART:20261125T180000Z"), remind=True)
+    plain = _put_body(dav, ICS.replace("DTSTART;TZID=Europe/Berlin:20261125T090000", "DTSTART:20261125T180000Z"), remind=True)
     assert plain.count("BEGIN:VALARM") >= 1 and "TRIGGER:-PT15M" in plain
 
 

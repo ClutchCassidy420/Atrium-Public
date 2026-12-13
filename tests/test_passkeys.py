@@ -196,8 +196,8 @@ def test_adding_needs_a_signed_in_person_with_a_permanent_password(make):
 
 
 def test_remove_and_owner_actions_take_passkeys_away(make):
-    c = make(users=(("alice", "owner", PW), ("keli", "user", PW)))
-    login(c, "keli")
+    c = make(users=(("alice", "owner", PW), ("carol", "user", PW)))
+    login(c, "carol")
     phone = Device()
     assert add_passkey(c, phone).status_code == 201
     # she removes it herself
@@ -209,19 +209,19 @@ def test_remove_and_owner_actions_take_passkeys_away(make):
     # the owner signs her out everywhere (lost phone): the passkey stops working too
     c.cookies.clear()
     login(c, "alice")
-    assert c.post("/api/people/keli/sign-out", headers=H).status_code == 200
+    assert c.post("/api/people/carol/sign-out", headers=H).status_code == 200
     c.cookies.clear()
     assert passkey_sign_in(c, phone2).status_code == 401
 
 
 def test_a_paused_person_cannot_use_a_passkey(make):
-    c = make(users=(("alice", "owner", PW), ("keli", "user", PW)))
-    login(c, "keli")
+    c = make(users=(("alice", "owner", PW), ("carol", "user", PW)))
+    login(c, "carol")
     phone = Device()
     assert add_passkey(c, phone).status_code == 201
     c.cookies.clear()
     login(c, "alice")
-    assert c.put("/api/people/keli/status", json={"paused": True}, headers=H).status_code == 200
+    assert c.put("/api/people/carol/status", json={"paused": True}, headers=H).status_code == 200
     c.cookies.clear()
     assert passkey_sign_in(c, phone).status_code == 403
 
