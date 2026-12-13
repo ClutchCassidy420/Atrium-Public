@@ -44,7 +44,7 @@ BRIEF = {"log": ["You planned a garden.", "  "], "radar": [
 @pytest.fixture()
 def home(make, cfg, tmp_path):
     stub = Stub()
-    c = make(users=(("alice", "owner", PW), ("keli", "user", PW2), ("test-other", "user", PW2)), hermes=stub, config=cfg)
+    c = make(users=(("alice", "owner", PW), ("carol", "user", PW2), ("test-other", "user", PW2)), hermes=stub, config=cfg)
     c.stub = stub
     return c
 
@@ -57,7 +57,7 @@ def chats_for(client, user, *sids):
 
 def test_a_person_gets_their_own_home_page_and_brief(home):
     stub = home.stub
-    login(home, "keli", PW2)
+    login(home, "carol", PW2)
     assert home.get("/").status_code == 200                         # Home is every person's start page
     assert '"path": "/"' in home.get("/shell-config.js").text or '"path":"/"' in home.get("/shell-config.js").text
     me = home.get(ME).json()
@@ -67,15 +67,15 @@ def test_a_person_gets_their_own_home_page_and_brief(home):
     now = time.time()
     stub.sessions = [{"id": "atrium-chat-keli1", "title": "Tomato seeds", "last_activity_at": now},
                      {"id": "atrium-chat-alice1", "title": "Alice private plans", "last_activity_at": now},
-                     {"id": "atrium-chat-keli-old", "title": "Old chat", "last_activity_at": now - 9 * 86400}]
-    chats_for(home, "keli", "atrium-chat-keli1", "atrium-chat-keli-old")
+                     {"id": "atrium-chat-carol-old", "title": "Old chat", "last_activity_at": now - 9 * 86400}]
+    chats_for(home, "carol", "atrium-chat-keli1", "atrium-chat-carol-old")
     chats_for(home, "alice", "atrium-chat-alice1")
     started = home.post(ME + "/refresh", headers=H)
     assert started.status_code == 200 and started.json()["making"]
     prompt = stub.runs[-1]["input"]
     assert ph.MARK in prompt and "Tomato seeds" in prompt and "Gardening, Recipes" in prompt
     assert "Alice private plans" not in prompt and "Old chat" not in prompt    # only her own, recent chats
-    assert stub.runs[-1]["session_id"].startswith("home-keli-")
+    assert stub.runs[-1]["session_id"].startswith("home-carol-")
     assert home.get(ME).json()["making"]                             # still running
     stub.status, stub.output = "completed", "Here you go:\n" + json.dumps(BRIEF)
     me = home.get(ME).json()
@@ -87,7 +87,7 @@ def test_a_person_gets_their_own_home_page_and_brief(home):
 
 def test_homes_are_private_and_need_a_sign_in(home):
     assert home.get(ME).status_code == 401
-    login(home, "keli", PW2)
+    login(home, "carol", PW2)
     home.put(ME + "/interests", json={"interests": ["Knitting"]}, headers=H)
     assert home.put(ME + "/interests", json={"interests": ["x"]}, headers={"origin": "https://evil.example"}).status_code == 403
     assert home.post(ME + "/refresh", headers={"origin": "https://evil.example"}).status_code == 403
@@ -98,7 +98,7 @@ def test_homes_are_private_and_need_a_sign_in(home):
 
 
 def test_a_failed_or_odd_answer_shows_nothing_and_says_so(home):
-    login(home, "keli", PW2)
+    login(home, "carol", PW2)
     home.post(ME + "/refresh", headers=H)
     home.stub.status, home.stub.output = "completed", "sorry, no JSON today"
     me = home.get(ME).json()
@@ -106,14 +106,14 @@ def test_a_failed_or_odd_answer_shows_nothing_and_says_so(home):
 
 
 def test_removing_a_person_forgets_their_home(home):
-    login(home, "keli", PW2)
+    login(home, "carol", PW2)
     home.put(ME + "/interests", json={"interests": ["Knitting"]}, headers=H)
     store = home.app.state.personal_home
-    assert store.load("keli")["interests"] == ["Knitting"]
+    assert store.load("carol")["interests"] == ["Knitting"]
     home.cookies.clear()
     login(home)
-    assert home.delete("/api/people/keli", headers=H).status_code == 200
-    assert store.load("keli") == {}
+    assert home.delete("/api/people/carol", headers=H).status_code == 200
+    assert store.load("carol") == {}
 
 
 def test_parse_brief_keeps_only_safe_short_fields():

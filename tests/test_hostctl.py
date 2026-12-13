@@ -202,18 +202,18 @@ def test_model_routes_are_owner_only_validated_and_wait_for_a_quiet_agent(host):
         assert host.post("/api/host/models/rollback", json={"id": bad}, headers=H).status_code == 422
     assert STATE["calls"] == []
     STATE["runs"] = 1
-    assert host.post("/api/host/models/update", json={"id": "qwen4-35b"}, headers=H).status_code == 409
+    assert host.post("/api/host/models/update", json={"id": "model-a"}, headers=H).status_code == 409
     assert STATE["calls"] == []
-    assert host.post("/api/host/models/update", json={"id": "qwen4-35b", "force": True}, headers=H).status_code == 200
+    assert host.post("/api/host/models/update", json={"id": "model-a", "force": True}, headers=H).status_code == 200
     path, body = STATE["calls"][0]
-    assert path == "/models/update" and body["id"] == "qwen4-35b" and "__Host-app_session=" in body["cookie"]
-    assert host.post("/api/host/models/rollback", json={"id": "qwen4-35b"}, headers=H).status_code == 200     # undoing is never blocked
+    assert path == "/models/update" and body["id"] == "model-a" and "__Host-app_session=" in body["cookie"]
+    assert host.post("/api/host/models/rollback", json={"id": "model-a"}, headers=H).status_code == 200     # undoing is never blocked
     assert host.post("/api/host/models/check", headers=H).status_code == 200
     assert [c[0] for c in STATE["calls"]] == ["/models/update", "/models/rollback", "/models/check"]
     host.post("/logout", headers=H)
     assert login(host, "bob", PW2, ip="10.9.0.8").status_code == 303
     assert host.get("/api/host/models/updates").status_code == 403
-    assert host.post("/api/host/models/update", json={"id": "qwen4-35b", "force": True}, headers=H).status_code == 403
+    assert host.post("/api/host/models/update", json={"id": "model-a", "force": True}, headers=H).status_code == 403
 
 
 def test_app_routes_work_like_model_routes(host):

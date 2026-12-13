@@ -14,13 +14,13 @@ services:
       CDP_TOKEN: "${CDP_TOKEN:-}"      # optional separate credential for the agent browser
       CODE_TOKEN: "${CODE_TOKEN}"        # shared secret with the web app (put it in .env next to this file)
       WORKSPACE: /workspace
-      TZ: "America/Chicago"
+      TZ: "Etc/UTC"                 # your time zone, for example "Europe/London"
     volumes:
       - /srv/example/workspace:/workspace   # the same folder the agent works in, so you and the agent see the same files
       - /srv/example/code-home:/home/code   # the terminal's home folder (shell history, tool caches); give it to the same user id
     networks:
       core:
-        ipv4_address: 172.31.0.60
+        ipv4_address: 172.20.0.60     # any free address on your app network
 networks:
   core:
     external: true
