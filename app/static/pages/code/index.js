@@ -711,14 +711,15 @@
               placeholder: !project ? "Create or pick a project first" : running ? "Add to what " + agent + " is doing…" : "Ask " + agent + " to build, fix or explain in " + projectLabel, value: text,
               onChange: typed, onPaste: pastedFiles, onKeyDown: boxKey, onKeyUp: function (e) { if (e.target.selectionStart !== caret) setCaret(e.target.selectionStart); }, onClick: function (e) { setCaret(e.target.selectionStart); } }),
             h("div", { className: "hx-tools" },
-              window.AtriumContextMeter && session ? h(window.AtriumContextMeter, { key: session, id: session, busy: running }) : null,
-              window.__APP_HX__ ? h(window.__APP_HX__.HxMenu, { label: "Permissions: " + (mode === "auto" ? "Approve everything" : "Ask me first"), className: "hx-pill-btn",
-                trigger: [h("span", { key: "l" }, mode === "auto" ? "Approve everything" : "Ask me first"), h(window.__APP_HX__.Caret, { key: "c" })] }, function (close) {
-                return [h("div", { key: "h", className: "hx-pop-head" }, "When " + agent + " wants to do something risky")].concat([["ask", "Ask me first", "You approve each risky step"], ["auto", "Approve everything", "Nothing waits for you"]].map(function (o) {
-                  return h("button", { key: o[0], type: "button", role: "menuitemradio", "aria-checked": mode === o[0] ? "true" : "false", className: "hx-pop-row", onClick: function () { close(); pickMode(o[0]); } },
-                    h("span", { className: "hx-pop-main" }, o[1], h("span", { className: "hx-pop-note" }, o[2])), h("span", { className: "hx-check", "aria-hidden": "true" }, mode === o[0] ? "✓" : ""));
-                }));
-              }) : h("label", { className: "hx-pill" }, h("select", { className: "hx-pill-select", value: mode, "aria-label": "Permissions", onChange: function (e) { pickMode(e.target.value); } }, h("option", { value: "ask" }, "Ask me first"), h("option", { value: "auto" }, "Approve everything"))),
+              h("div", { className: "hx-options" },
+                window.AtriumContextMeter && session ? h(window.AtriumContextMeter, { key: session, id: session, busy: running }) : null,
+                window.__APP_HX__ ? h(window.__APP_HX__.HxMenu, { label: "Permissions: " + (mode === "auto" ? "Approve everything" : "Ask me first"), className: "hx-pill-btn",
+                  trigger: [h("span", { key: "l" }, mode === "auto" ? "Approve everything" : "Ask me first"), h(window.__APP_HX__.Caret, { key: "c" })] }, function (close) {
+                  return [h("div", { key: "h", className: "hx-pop-head" }, "When " + agent + " wants to do something risky")].concat([["ask", "Ask me first", "You approve each risky step"], ["auto", "Approve everything", "Nothing waits for you"]].map(function (o) {
+                    return h("button", { key: o[0], type: "button", role: "menuitemradio", "aria-checked": mode === o[0] ? "true" : "false", className: "hx-pop-row", onClick: function () { close(); pickMode(o[0]); } },
+                      h("span", { className: "hx-pop-main" }, o[1], h("span", { className: "hx-pop-note" }, o[2])), h("span", { className: "hx-check", "aria-hidden": "true" }, mode === o[0] ? "✓" : ""));
+                  }));
+                }) : h("label", { className: "hx-pill" }, h("select", { className: "hx-pill-select", value: mode, "aria-label": "Permissions", onChange: function (e) { pickMode(e.target.value); } }, h("option", { value: "ask" }, "Ask me first"), h("option", { value: "auto" }, "Approve everything")))),
               running ? h("button", { type: "button", className: "hx-iconbtn hx-queue-btn", "aria-label": "Queue for after this turn", title: "Send when " + agent + " finishes (Alt+Enter; you can still change it)", disabled: readOnly || !text.trim(), onClick: queueNow },
                 h("svg", { viewBox: "0 0 24 24", width: 16, height: 16, fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" }, h("path", { d: "M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5M3 18l9 5 9-5" }))) : null,
               running && live.id ? h("button", { type: "button", className: "hx-stop", onClick: stop, "aria-label": "Stop", title: "Stop " + agent }, h("span", { className: "hx-stop-sq" })) : null,

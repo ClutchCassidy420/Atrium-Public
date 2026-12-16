@@ -74,12 +74,18 @@ async function main() {
     rowButton("Greetings").click();
     type(chatBox(), "Write the report");
     await until(() => !byLabel("Send").disabled);
+    // Narrow composers move options onto a separate line from all send actions.
+    assert.ok(doc.querySelector(".hx-options .hx-model"));
+    assert.ok(doc.querySelector(".hx-tools > .hx-send"));
     byLabel("Send").click();
     await until(() => sends.length === 1 && streams.run1);
     assert.equal(doc.querySelector(".hx-queue"), null, "no queue while nothing waits");
 
     // Alt+Enter and the queue button put it in the queue, not into the turn
     type(chatBox(), "after one");
+    await until(() => doc.querySelector(".hx-tools > .hx-steer"));
+    assert.ok(doc.querySelector(".hx-tools > .hx-queue-btn"));
+    assert.ok(doc.querySelector(".hx-tools > .hx-stop"));
     key(chatBox(), { altKey: true });
     await until(() => items().length === 1);
     type(chatBox(), "after two");

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Mobile chat.** Narrow chat and project panels give model and permission controls their own row so Send, Queue and Stop stay within reach.
+
 - **Chat display.** Settings > Appearance controls thinking sections supplied in replies, tool detail, folded diff blocks, reopening the last chat and local destination cards for paragraph links. Previews never fetch external content. Text size follows the device reading preference.
 
 - **Chat context meter.** The composer shows the last measured prompt and completion as a percentage of a matching configured model window. Hover for tokens. Unknown limits show just the count. Chats without a measurement omit the meter.

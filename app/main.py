@@ -161,7 +161,7 @@ def make_app(cfg: configmod.Config | None = None, hermes: Hermes | None = None, 
         # the person's chosen color theme goes on <html> so the very first paint already has it (no flash of the default look)
         attr = ' data-theme="%s"' % html.escape(theme) if theme and theme != themesmod.DEFAULT else ""
         doc = ('<!doctype html><html lang="en"%s><head><meta charset="utf-8">'
-               '<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark">'
+               '<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content"><meta name="color-scheme" content="dark">'
                '<title>%s</title><link rel="stylesheet" href="/static/tokens.css"><link rel="stylesheet" href="/static/themes.css">'
                '<link rel="stylesheet" href="/static/app.css">'
                '%s<link rel="stylesheet" href="/instance/theme.css"><script src="/static/reading.js"></script></head><body class="%s">%s</body></html>'
