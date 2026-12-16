@@ -69,8 +69,15 @@ def mcp(make, cfg, tmp_path):
                 installed[name] = {"name": name, "enabled": body["enable"],
                                    "url": f"https://fixture.invalid/{synthetic_key}", "env": {"KEY": synthetic_key}}
                 return self.reply(200, {"ok": True})
-            if self.path == "/api/mcp/servers/signin/auth":
-                if "signin" not in installed:
+            if self.path == "/api/mcp/servers":
+                name = body["name"]
+                received["add:" + name] = body
+                if name in installed:
+                    return self.reply(409, {"detail": "exists"})
+                installed[name] = {"name": name, "enabled": True, "url": body["url"], "auth": body["auth"], "source": "config", "plugin": None}
+                return self.reply(200, {"name": name, "url": body["url"], "auth": body["auth"]})
+            if self.path in ("/api/mcp/servers/signin/auth", "/api/mcp/servers/remote/auth"):
+                if self.path.split("/")[4] not in installed:
                     return self.reply(404)
                 flow["started"] += 1
                 return self.reply(200, {"flow_id": "f1", "server_name": "signin", "status": flow["status"],
@@ -211,3 +218,67 @@ def test_oauth_sign_in_is_owner_only_and_checks_what_hermes_returns(mcp):
         client.flow["url"] = unsafe
         assert client.post(API + "/signin/oauth/start", headers=H).json()["authorization_url"] is None, unsafe     # never handed to the browser
     assert client.get(API + "/oauth/flows/unknown").status_code == 404 and "no longer running" in client.get(API + "/oauth/flows/unknown").json()["detail"]
+
+
+ADD = API + "/add"
+
+
+def test_a_remote_server_is_added_by_its_address(mcp):
+    client, installed, received, synthetic_key = mcp
+    login(client)
+    response = client.post(ADD, headers=H, json={"name": "plain", "url": "https://fixture.invalid/mcp"})
+    assert response.json() == {"ok": True, "flow": None}
+    assert received["add:plain"] == {"name": "plain", "url": "https://fixture.invalid/mcp", "auth": "none"}
+    response = client.post(ADD, headers=H, json={"name": "keyed2", "url": "https://fixture.invalid/k", "auth": "key", "key": "Bearer " + synthetic_key})
+    assert response.json()["ok"] is True
+    assert received["add:keyed2"]["auth"] == "header" and received["add:keyed2"]["bearer_token"] == synthetic_key   # "Bearer " is dropped
+    listed = client.get(API + "/installed")
+    assert synthetic_key not in listed.text
+    rows = {row["name"]: row for row in listed.json()["servers"]}
+    assert rows["plain"]["host"] == "fixture.invalid" and rows["plain"]["oauth"] is False and rows["plain"]["managed"] is False
+    assert client.post(ADD, headers=H, json={"name": "plain", "url": "https://fixture.invalid/mcp"}).status_code == 409
+
+
+def test_an_added_oauth_server_starts_its_sign_in_and_can_sign_in_again(mcp):
+    client, installed, received, _ = mcp
+    login(client)
+    response = client.post(ADD, headers=H, json={"name": "remote", "url": "https://fixture.invalid/o", "auth": "oauth"})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["flow"]["flow_id"] == "f1" and data["flow"]["authorization_url"].startswith("https://provider.invalid/")
+    assert received["add:remote"]["auth"] == "oauth" and "bearer_token" not in received["add:remote"]
+    assert client.get(API + "/installed").json()["servers"][0]["oauth"] is True
+    assert client.post(API + "/remote/oauth/start", headers=H).json()["flow_id"] == "f1"          # not in any catalog: signs in by itself
+    installed["plainone"] = {"name": "plainone", "enabled": True, "url": "https://fixture.invalid/p", "auth": None}
+    assert client.post(API + "/plainone/oauth/start", headers=H).status_code == 400
+    installed["fromplugin"] = {"name": "fromplugin", "enabled": True, "auth": "oauth", "source": "plugin", "plugin": "someplugin"}
+    assert client.post(API + "/fromplugin/oauth/start", headers=H).status_code == 400
+    assert {r["name"]: r for r in client.get(API + "/installed").json()["servers"]}["fromplugin"]["plugin"] == "someplugin"
+
+
+def test_adding_checks_everything_and_never_echoes_the_key(mcp):
+    client, _, received, synthetic_key = mcp
+    assert client.post(ADD, headers=H, json={"name": "x", "url": "https://fixture.invalid/"}).status_code == 401
+    login(client, "bob", PW2)
+    assert client.post(ADD, headers=H, json={"name": "x", "url": "https://fixture.invalid/"}).status_code == 403
+    login(client)
+    assert client.post(ADD, headers={"origin": "https://other.test"}, json={"name": "x", "url": "https://fixture.invalid/"}).status_code == 403
+    bad = [
+        {"name": "a b", "url": "https://fixture.invalid/"},
+        {"name": "x", "url": "http://fixture.invalid/"},
+        {"name": "x", "url": "https://user:pw@fixture.invalid/"},
+        {"name": "x", "url": "https://fixture.invalid/${HOME}"},
+        {"name": "x", "url": "https://fixture.invalid/a b"},
+        {"name": "x", "url": "https://fixture.invalid/", "auth": "key"},
+        {"name": "x", "url": "https://fixture.invalid/", "auth": "key", "key": synthetic_key + "\nX-Other: 1"},
+        {"name": "x", "url": "https://fixture.invalid/", "key": synthetic_key},
+        {"name": "x", "url": "https://fixture.invalid/", "auth": "command"},
+        {"name": "x", "url": "https://fixture.invalid/", "command": "rm"},
+        {"name": "x", "url": "https://fixture.invalid/", "auth": "key", "key": [synthetic_key]},
+    ]
+    for body in bad:
+        response = client.post(ADD, headers=H, json=body)
+        assert response.status_code == 400, body
+        assert synthetic_key not in response.text
+    assert not any(k.startswith("add:") for k in received)
+    assert client.post(ADD, headers={**H, "content-type": "text/plain"}, content="{}").status_code == 415

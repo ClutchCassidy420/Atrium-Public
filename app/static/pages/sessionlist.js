@@ -65,9 +65,16 @@
     }));
   }
 
-  /* props: groups [{ key, label, nodes, on, empty, add: { label, onClick } (a + button), menu: [{ label, onClick, danger }] (a ⋯ menu), menuLabel }], activeId, onOpen(row), meta(row) -> text,
+  /* props: groups [{ key, label, nodes, on, empty, heading: { label, add: { label, onClick } } (a section title above this group), add: { label, onClick } (a + button), menu: [{ label, onClick, danger }] (a ⋯ menu), menuLabel }], activeId, onOpen(row), meta(row) -> text,
      menu(row) -> [{ label, onClick, danger, rename: true, confirm: "question?" }], onRename(row, title), titleOf(row),
-     selecting, selected {id: true}, onToggle(id), storeKey, rowClass, activeClass, empty (text when there are no groups) */
+     selecting, selected {id: true}, onToggle(id), storeKey, rowClass, activeClass, empty (text when there are no groups),
+     dot(row) -> "working" | "approval" | "unread" | "" (a mark before the title; a closed parent shows the strongest of its own) */
+  var DOTS = { approval: { rank: 3, label: "Waiting for your approval" }, working: { rank: 2, label: "Working" }, unread: { rank: 1, label: "New reply" } };
+  function strongest(nd, dot) {                          // the mark a closed parent shows: its own or the strongest beneath it
+    var best = dot(nd.row) || "";
+    nd.kids.forEach(function (k) { var d = strongest(k, dot); if (DOTS[d] && (!DOTS[best] || DOTS[d].rank > DOTS[best].rank)) best = d; });
+    return best;
+  }
   function SessionList(props) {
     var cs = useState(function () { return load(props.storeKey + ".closed"); }), closed = cs[0], setClosed = cs[1];
     var mn = useState(""), menuFor = mn[0], setMenuFor = mn[1];
@@ -109,10 +116,12 @@
             h("button", { type: "button", className: "asl-mini", onClick: function () { setConfirm(null); } }, "Keep")));
       } else {
         var sel = props.selecting && props.selected && props.selected[id];
+        var dk = props.dot ? (hasKids && !open ? strongest(nd, props.dot) : props.dot(r) || "") : "", dt = DOTS[dk];
         body = h("div", { className: "asl-row " + (props.rowClass || "") + (active ? " asl-on " + (props.activeClass || "") : "") + (sel ? " asl-sel" : "") + (menuOpen ? " asl-row-menu" : ""), style: pad },
           props.selecting ? h("button", { type: "button", className: "asl-check" + (sel ? " asl-check-on" : ""), "aria-label": "Select " + titleOf(r), "aria-pressed": sel ? "true" : "false", onClick: function () { props.onToggle(id); } }, sel ? Icon("check") : null) : null,
           h("button", { type: "button", className: "asl-open", title: titleOf(r), "aria-current": active ? "true" : undefined, onClick: function () { if (props.selecting) props.onToggle(id); else { setMenuFor(""); props.onOpen(r); } } },
-            h("span", { className: "asl-title" }, (r.pinned ? "📌 " : "") + titleOf(r))),
+            dt ? h("span", { className: "asl-dot asl-dot-" + dk, role: "img", "aria-label": dt.label, title: dt.label }) : null,
+            h("span", { className: "asl-title" + (dk === "unread" ? " asl-title-new" : "") }, (r.pinned ? "📌 " : "") + titleOf(r))),
           hasKids ? h("button", { type: "button", className: "asl-chev" + (open ? " asl-chev-open" : ""), "aria-expanded": open ? "true" : "false", "aria-label": (open ? "Hide" : "Show") + " the sessions started from " + titleOf(r), onClick: function () { toggle("s:" + id); } }, Icon("chevron")) : null,
           hasKids || depth ? h("span", { className: "asl-link", title: hasKids ? nd.count + " session" + (nd.count === 1 ? "" : "s") + " started from this one" : "Started from the session above" }, Icon("branch"), hasKids && !open ? h("span", null, nd.count) : null) : null,
           props.meta ? h("span", { className: "asl-meta" }, props.meta(r)) : null,
@@ -132,6 +141,8 @@
     return h("div", { className: "asl-list", ref: listRef }, props.groups.map(function (g) {
       var open = !closed["g:" + g.key];
       return h("section", { key: g.key, className: "asl-group" + (g.on ? " asl-group-on" : ""), "aria-label": g.label },
+        g.heading ? h("div", { className: "asl-heading" }, h("span", null, g.heading.label),
+          g.heading.add ? h("button", { type: "button", className: "asl-icon-btn", "aria-label": g.heading.add.label, title: g.heading.add.label, onClick: g.heading.add.onClick }, Icon("plus")) : null) : null,
         g.label ? h("div", { className: "asl-group-head" },
           h("button", { type: "button", className: "asl-group-btn", "aria-expanded": open ? "true" : "false", onClick: function () { toggle("g:" + g.key); } },
             h("span", { className: "asl-group-label" }, g.label), h("span", { className: "asl-group-chev" + (open ? " asl-chev-open" : "") }, Icon("chevron"))),
@@ -145,5 +156,58 @@
     }));
   }
 
-  window.__APP_SESSIONS__ = { tree: tree, Icon: Icon, ActionList: ActionList, SessionList: SessionList, parentOf: parentOf };
+  /* Unsent text per chat, kept in this browser so switching chats (or reloading) keeps what was typed.
+     drafts.get(key) -> text, drafts.set(key, text) ("" forgets it). Keys: a chat's id, "new", or "code:<project>:<id or new>". */
+  var DRAFTS_KEY = "atc.drafts", DRAFTS_MAX = 200, DRAFT_CHARS = 20000;
+  var drafts = {
+    get: function (key) { var e = key ? load(DRAFTS_KEY)[key] : null; return e && typeof e.text === "string" ? e.text : ""; },
+    set: function (key, text) {
+      if (!key) return;
+      var all = load(DRAFTS_KEY), t = String(text || "").slice(0, DRAFT_CHARS);
+      if (!t.trim()) { if (!all[key]) return; delete all[key]; }
+      else {
+        if (all[key] && all[key].text === t) return;
+        all[key] = { text: t, at: Date.now() };
+        var keys = Object.keys(all);
+        if (keys.length > DRAFTS_MAX) keys.sort(function (a, b) { return (all[a].at || 0) - (all[b].at || 0); }).slice(0, keys.length - DRAFTS_MAX).forEach(function (k) { delete all[k]; });
+      }
+      save(DRAFTS_KEY, all);
+    }
+  };
+
+  /* The queue above a message box: messages waiting to go to the agent when its turn ends, each one editable or removable.
+     props: items [{ id, text }], agent (name), onSave(id, text) (empty text removes it), onRemove(id), onHold(bool) (true while
+     one is being edited, so the queue waits for the edit before it is sent). Styles: chat/style.css (classes start hx-queue). */
+  function QueuePanel(props) {
+    var ed = useState(""), editing = ed[0], setEditing = ed[1];
+    var ev = useState(""), value = ev[0], setValue = ev[1];
+    var items = props.items || [];
+    var onHold = props.onHold;
+    R.useEffect(function () { if (onHold) onHold(!!editing); }, [editing]);
+    R.useEffect(function () { return function () { if (onHold) onHold(false); }; }, []);
+    if (editing && !items.some(function (it) { return it.id === editing; })) { setEditing(""); }   // it was sent or removed meanwhile
+    if (!items.length) return null;
+    function commit(it) { var t = value.trim(); setEditing(""); if (t !== it.text) props.onSave(it.id, t); }
+    return h("div", { className: "hx-queue", role: "region", "aria-label": "Waiting to send" },
+      h("div", { className: "hx-queue-head" }, h("span", { className: "hx-queue-title" }, "Waiting to send · " + items.length),
+        h("span", { className: "hx-queue-hint" }, "Goes to " + (props.agent || "the agent") + " when this turn ends")),
+      items.map(function (it, i) {
+        var n = i + 1;
+        if (editing === it.id) return h("div", { key: it.id, className: "hx-queue-item hx-queue-editing" },
+          h("textarea", { className: "hx-queue-input", rows: 2, autoFocus: true, value: value, maxLength: 20000, "aria-label": "Edit waiting message " + n,
+            onChange: function (e) { setValue(e.target.value); },
+            onKeyDown: function (e) { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); commit(it); } else if (e.key === "Escape") { e.preventDefault(); setEditing(""); } } }),
+          h("div", { className: "hx-queue-btns" },
+            h("button", { type: "button", className: "asl-mini", onClick: function () { commit(it); } }, "Save"),
+            h("button", { type: "button", className: "asl-mini", onClick: function () { setEditing(""); } }, "Cancel")));
+        return h("div", { key: it.id, className: "hx-queue-item" },
+          h("span", { className: "hx-queue-n", "aria-hidden": "true" }, n),
+          h("div", { className: "hx-queue-text", title: it.text }, it.text),
+          h("div", { className: "hx-queue-btns" },
+            h("button", { type: "button", className: "asl-mini", "aria-label": "Edit waiting message " + n, onClick: function () { setValue(it.text); setEditing(it.id); } }, "Edit"),
+            h("button", { type: "button", className: "asl-icon-btn", "aria-label": "Remove waiting message " + n, title: "Remove", onClick: function () { props.onRemove(it.id); } }, Icon("close"))));
+      }));
+  }
+
+  window.__APP_SESSIONS__ = { tree: tree, Icon: Icon, ActionList: ActionList, SessionList: SessionList, QueuePanel: QueuePanel, parentOf: parentOf, drafts: drafts };
 })();

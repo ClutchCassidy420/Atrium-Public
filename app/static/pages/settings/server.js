@@ -187,6 +187,7 @@
       var skipped = (a.parts || []).filter(function (x) { return x.note; });
       rows.push({ key: "ap:" + a.id, name: a.label, sub: partsText(a.parts), type: "App", risk: a.risk, button: "Update", primary: false, kind: "app", id: a.id,
         text: "Installs the newer versions listed above. The current version is kept, so Roll back can put it back, and if the new one does not start properly the old one goes back by itself." +
+          (["hermes", "hermes-agent"].indexOf(a.id) >= 0 ? " After success, Hermes checks plugins, applies automatic plugin updates if enabled and scans skill updates before installing them." : "") +
           (skipped.length ? " Not included: " + skipped.map(function (x) { return x.name + " (" + x.note + ")"; }).join(", ") + "." : ""),
         warn: a.risk === "high" ? "High risk: this restarts the web server in front of every site, so every page (this one too) drops for a few seconds. If the sites do not answer afterwards, the old version goes back by itself." : "",
         go: "Update now", rank: a.risk === "low" ? 2 : a.risk === "medium" ? 3 : 4 });

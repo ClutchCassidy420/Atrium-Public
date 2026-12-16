@@ -96,6 +96,20 @@ def test_not_configured_means_the_section_stays_hidden(make, cfg, tmp_path):
     assert c.post("/api/host/action", json={"action": "reboot"}, headers=H).status_code == 404
 
 
+def test_only_hermes_app_updates_start_the_addon_watcher(host, monkeypatch):
+    seen = []
+    monkeypatch.setattr(host.app.state.addons, "watch", lambda name, started: seen.append(name))
+    for path, name in [("apps/update", "hermes"), ("apps/update", "tool"), ("models/update", "hermes"),
+                       ("apps/rollback", "hermes"), ("apps/update", "hermes-agent")]:
+        assert host.post("/api/host/" + path, json={"id": name}, headers=H).status_code == 200
+    assert seen == ["hermes", "hermes-agent"]
+    url = "/api/host/apps/after-hermes"
+    assert host.post(url, headers={"origin": "https://other.invalid"}).status_code == 403
+    assert host.post(url, headers=H).status_code in (409, 502)
+    login(host, "bob", PW2)
+    assert host.post(url, headers=H).status_code == 403
+
+
 def test_status_passes_through_and_adds_what_the_agent_is_doing(host):
     STATE["cards"] = 1
     j = host.get("/api/host/status").json()

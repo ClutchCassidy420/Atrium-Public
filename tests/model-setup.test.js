@@ -17,6 +17,7 @@ async function check() {
   w.__HERMES_PLUGINS__ = { register: (_, page) => { Page = page; } };
   w.__HERMES_PLUGIN_SDK__ = { React: w.React, hooks: w.React, fetchJSON: async (url, options) => {
     if (url === "/api/host/status") return {enabled: false};
+    if (url === "/api/plugins/atrium-mission/models") return {current: {}, local: {models: []}, cloud: [], hidden: [], backups: [], backupable: []};
     assert.equal(url, "/api/plugins/atrium-settings/model");
     if (!options) return {model: "previous"};
     requests.push(JSON.parse(options.body));
@@ -29,7 +30,7 @@ async function check() {
   try {
     w.ReactDOM.createRoot(d.querySelector("main")).render(w.React.createElement(Page));
     await settle();
-    assert.equal(d.querySelector("h2").textContent, "Chat model");
+    assert.equal(d.querySelector("h2").textContent, "Model");
     const form = d.querySelector("form");
     form.elements.base_url.value = "https://example.invalid/v1";
     form.elements.model.value = "example";

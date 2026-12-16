@@ -102,7 +102,11 @@
 .cd-url { flex: 1; min-width: 0; }
 .cd-bstate { display: flex; justify-content: space-between; align-items: center; gap: .5rem; font-size: .78rem; }
 .cd-check { display: inline-flex; align-items: center; gap: .4rem; color: var(--cd-muted); }
-.cd-bview { width: 100%; height: auto; aspect-ratio: 8 / 5; background: #fff; border: 1px solid var(--cd-border); border-radius: 8px; outline: none; cursor: default; }
+.cd-bview-wrap { overflow: auto; min-height: 0; }
+.cd-bview { display: block; background: #fff; border: 1px solid var(--cd-border); border-radius: 8px; outline: none; cursor: default; }
+.cd-bfull { position: fixed; inset: 0; z-index: 80; background: rgba(8, 10, 16, .92); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; padding: 1rem; }
+.cd-bfull-bar { display: flex; align-items: center; gap: .8rem; font-size: .85rem; color: #cfd6e4; max-width: 100%; }
+.cd-bfull .cd-bview { width: auto; height: auto; max-width: calc(100vw - 2rem); max-height: calc(100vh - 6rem); }
 .cd-bview:focus { box-shadow: 0 0 0 2px var(--cd-accent); }
 
 /* slash commands and @file mentions */

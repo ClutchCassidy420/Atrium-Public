@@ -167,7 +167,7 @@
      ../markdown.js and ../visuals.js; it builds React elements only and never injects HTML. */
   var MD = window.AtriumMarkdown;
   var copyText = MD.copyText;
-  function renderMarkdown(src, streaming) { return MD.render(src, { streaming: !!streaming }); }
+  function renderMarkdown(src, streaming) { return MD.render(src, { chat: true, streaming: !!streaming }); }
 
   // Files attached to a message travel inside it as: Attached file: name + a four-backtick block.
   var FILE_BLOCK_RE = /\n*Attached file: ([^\n]+)\n````[^\n]*\n[\s\S]*?\n````/g;
@@ -344,7 +344,7 @@
     var wait = st === "busy" || st === "start";
     var label = st === "rec" ? "Stop recording" : st === "busy" ? "Transcribing" : st === "start" ? "Waiting for the microphone" : "Speak";
     return h("button", {
-      type: "button", className: "atc-iconbtn atc-mic" + (st === "rec" ? " atc-mic-rec" : ""),
+      type: "button", className: "hx-iconbtn atc-mic" + (st === "rec" ? " atc-mic-rec" : ""),
       disabled: !!props.disabled || wait, onClick: click, "aria-label": label, title: label
     },
       wait ? h("span", { className: "atc-spin" }) :
@@ -361,7 +361,8 @@
     return h("div", { className: "atc-tools" }, tools.map(function (t, i) {
       var cls = "atc-toolchip" + (t.status === "running" ? " atc-toolchip-run" : t.status === "error" ? " atc-toolchip-err" : "");
       return h("span", { key: t.id || i, className: cls, title: t.preview || t.name },
-        h("span", { className: "atc-toolchip-dot" }), t.name);
+        h("span", { className: "atc-toolchip-dot" }), t.name,
+        chatOption("detail", false) && t.preview ? " · " + t.preview.slice(0, 140) : null);
     }));
   }
 
@@ -666,7 +667,24 @@
   })();
 
   var RUN_ENDED = { completed: 1, failed: 1, cancelled: 1, interrupted: 1 };
-  function rememberedChat() { try { var v = window.localStorage.getItem("atc.chat") || ""; return /^atrium-chat-[a-z0-9]{6,40}$/.test(v) ? v : ""; } catch (x) { return ""; } }
+  var SYNC = window.__APP_CHAT_SYNC__;                  // chatsync.js: picks up messages that land in an open chat from elsewhere
+  function chatOption(key, fallback) {
+    try { var value = localStorage.getItem("atc." + key); return value == null ? fallback : value === "1"; }
+    catch (e) { return fallback; }
+  }
+  function rememberedChat() { if (!chatOption("resume", true)) return ""; try { var v = window.localStorage.getItem("atc.chat") || ""; return /^atrium-chat-[a-z0-9]{6,40}$/.test(v) ? v : ""; } catch (x) { return ""; } }
+  /* Which chats have a reply the person has not seen: the newest activity of each chat when it was last open, in the
+     list's own (server) time, kept in this browser. Chats from before the first visit count as seen. */
+  var SEEN_KEY = "atc.seen", SEEN_MAX = 800;
+  function loadSeen() {
+    try { var v = JSON.parse(window.localStorage.getItem(SEEN_KEY) || "null"); if (v && typeof v.since === "number" && v.ids && typeof v.ids === "object") return v; } catch (x) { /* nothing kept */ }
+    return { since: Date.now(), ids: {} };
+  }
+  function saveSeen(v) {
+    var keys = Object.keys(v.ids);
+    if (keys.length > SEEN_MAX) { keys.sort(function (a, b) { return v.ids[a] - v.ids[b]; }).slice(0, keys.length - SEEN_MAX).forEach(function (k) { delete v.ids[k]; }); }
+    try { window.localStorage.setItem(SEEN_KEY, JSON.stringify(v)); } catch (x) { /* storage blocked: marks last until reload */ }
+  }
   function readAloudOn() { try { return window.localStorage.getItem("atc.readaloud") === "1"; } catch (x) { return false; } }
   function msgKey(m) { return (m.text || "").length + ":" + (m.text || "").slice(0, 24); }
 
@@ -680,19 +698,11 @@
     return st;
   }
 
+  /* Reading aloud is switched in the message bar's voice menu; the header only offers the tap a browser needs before it plays sound. */
   function ReadAloudButton() {
-    var o = useState(readAloudOn()), on = o[0], setOn = o[1];
     var st = useVoice();
-    if (!Voice.available()) return null;
-    function toggle() {
-      var v = !on;
-      try { window.localStorage.setItem("atc.readaloud", v ? "1" : "0"); } catch (x) { /* private mode: lasts until reload */ }
-      setOn(v);
-      if (!v) Voice.stop();
-    }
-    return h("span", { className: "atc-notify" },
-      h("button", { type: "button", className: "atc-iconbtn" + (on ? " atc-notify-on" : ""), title: on ? "{{agent}} reads her replies aloud. Click to turn off." : "Have {{agent}} read her replies aloud", "aria-label": "Read replies aloud", "aria-pressed": on ? "true" : "false", onClick: toggle }, on ? "🔊" : "🔈"),
-      st.status === "blocked" ? h("button", { type: "button", className: "atc-btn atc-btn-small atc-voice-tap", onClick: function () { Voice.resume(); } }, "▶ Tap to hear {{agent}}") : null);
+    if (!Voice.available() || st.status !== "blocked") return null;
+    return h("button", { type: "button", className: "atc-btn atc-btn-small atc-voice-tap", onClick: function () { Voice.resume(); } }, "▶ Tap to hear {{agent}}");
   }
 
   /* ---------- emoji reactions: people click; the agent writes [[react: 👍]] in a reply and it lands on the message before ---------- */
@@ -962,6 +972,246 @@
     return h("span", { className: "atc-engine", title: "Answers are coming from Claude in the cloud. Change it on Mission Control." }, "☁ " + eng.label + " · " + left);
   }
 
+  /* The effort picker: how hard the agent thinks in this chat. Per chat, stored on the server;
+     "Default" hands it back to the install's setting. A brand-new chat has no session yet, so the
+     choice rides with the first message instead (startRun puts it on the send body). */
+  var EFFORTS = [
+    { id: "default", label: "Default", note: "Uses the install's setting" },
+    { id: "none", label: "Off", note: "No thinking — the fastest" },
+    { id: "minimal", label: "Minimal" },
+    { id: "low", label: "Low" },
+    { id: "medium", label: "Medium" },
+    { id: "high", label: "High" },
+    { id: "xhigh", label: "X-High", note: "The deepest this model goes" }
+  ];
+  function effortLabel(id) {
+    for (var i = 0; i < EFFORTS.length; i++) if (EFFORTS[i].id === id) return EFFORTS[i].label;
+    return "Default";
+  }
+
+  /* The install's own agent settings (Settings > Agent and Safety, app/agent_config.py). Only people who may change them
+     read them; the one request is shared by the effort and approval pills. */
+  var SETTINGS_API = "/api/plugins/atrium-settings";
+  var agentConfigLoad = null;
+  function canChangeAgent() { return (window.__APP_CONFIG__ || {}).settingsAdmin === true; }
+  function loadAgentConfig(again) {
+    if (!canChangeAgent()) return Promise.resolve(null);
+    if (!agentConfigLoad || again) agentConfigLoad = fetchJSON(SETTINGS_API + "/agent-config").then(function (r) { return r && r.values ? r.values : null; }, function () { agentConfigLoad = null; return null; });
+    return agentConfigLoad;
+  }
+  function useAgentValues() {
+    var s = useState(null), vals = s[0], setVals = s[1];
+    useEffect(function () {
+      var gone = false;
+      loadAgentConfig().then(function (v) { if (!gone) setVals(v); });
+      return function () { gone = true; };
+    }, []);
+    return [vals, setVals];
+  }
+
+  /* The approval card's "Always allow": the same agent-config routes the Settings > Safety allowlist uses. */
+  var SETTINGS_DEPS = {
+    loadAgentConfig: function () { return fetchJSON(SETTINGS_API + "/agent-config").then(function (r) { return r && r.values ? r.values : null; }); },
+    saveAgentConfig: function (list) { return fetchJSON(SETTINGS_API + "/agent-config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ command_allowlist: list }) }); }
+  };
+
+  function ContextMeter(props) {
+    var [reading, setReading] = useState(null);
+    useEffect(function () {
+      var live = true, timer;
+      if (!props.id) return;
+      function read() {
+        fetchJSON("/api/sessions/" + encodeURIComponent(props.id) + "/context").then(function (r) {
+          if (live) setReading(r && r.used ? r : null);
+        }).catch(function () { if (live) setReading(null); });
+      }
+      read();
+      if (props.busy) timer = setInterval(read, 30000);
+      return function () { live = false; clearInterval(timer); };
+    }, [props.id, props.busy]);
+    if (!reading) return null;
+    var pct = reading.limit ? Math.round(reading.used / reading.limit * 100) : null;
+    var note = "Last model call: " + reading.used.toLocaleString() +
+      (reading.limit ? " of " + reading.limit.toLocaleString() : "") + " context tokens";
+    return h("span", { className: "atc-context", title: note, role: "img", "aria-label": note },
+      pct !== null && h("span", { style: { "--fill": Math.min(100, pct) + "%" } }),
+      pct === null ? (reading.used / 1000).toFixed(1) + "k" : pct + "%");
+  }
+
+  function ReasoningPicker(props) {
+    var sessionId = props.sessionId;
+    var pending = props.pendingRef;
+    var install = useAgentValues()[0];
+    var s = useState("default"), effort = s[0], setEffort = s[1];
+    var o = useState(false), open = o[0], setOpen = o[1];
+    var m = useState(""), msg = m[0], setMsg = m[1];
+    useEffect(function () {
+      if (!sessionId) { setEffort((pending && pending.current) || "default"); return; }
+      var gone = false;
+      fetchJSON(API + "/reasoning/" + encodeURIComponent(sessionId)).then(function (r) {
+        if (!gone) setEffort(r && typeof r.effort === "string" ? r.effort : "default");
+      }, function () { /* a chat with no stored level starts at default */ });
+      return function () { gone = true; };
+    }, [sessionId]);
+    function pick(id) {
+      if (id === effort) { setOpen(false); return; }
+      var prev = effort;
+      setEffort(id);
+      if (pending) pending.current = id;
+      if (!sessionId) { setOpen(false); return; }        // new chat: the first message carries it
+      setMsg("");
+      postJSON("/reasoning/" + encodeURIComponent(sessionId), { effort: id }).then(function () {
+        setOpen(false);
+      }, function (e) {
+        setEffort(prev);
+        if (pending) pending.current = prev;
+        setMsg(errText(e));
+        setOpen(true);
+      });
+    }
+    // a quiet text pill with a caret, as in a desktop chat app: the level's name, its menu above the box
+    var wrap = useRef(null);
+    useOutside(wrap, open, function () { setOpen(false); });
+    return h("div", { className: "atc-effort hx-menu-wrap", ref: wrap },
+      h("button", { type: "button", className: "hx-pill-btn atc-effort-btn" + (effort !== "default" ? " atc-effort-set" : ""),
+        title: "Reasoning effort: " + effortLabel(effort), "aria-label": "Reasoning effort", "aria-haspopup": "menu", "aria-expanded": open ? "true" : "false",
+        disabled: !!props.disabled, onClick: function () { setOpen(!open); setMsg(""); } },
+        h("span", { className: "atc-effort-label" }, effortLabel(effort)), Caret()),
+      open ? h("div", { className: "hx-pop hx-pop-end atc-effort-pop", role: "menu" },
+        h("div", { className: "hx-pop-head" }, "Effort for this chat"),
+        EFFORTS.map(function (x) {
+          return h("button", { type: "button", role: "menuitemradio", "aria-checked": effort === x.id ? "true" : "false",
+            className: "hx-pop-row atc-effort-row" + (effort === x.id ? " atc-effort-row-on" : ""), key: x.id,
+            onClick: function () { pick(x.id); } },
+            h("span", { className: "hx-pop-main" }, h("span", { className: "atc-effort-name" }, x.label),
+              x.id === "default" && install ? h("span", { className: "hx-pop-note atc-effort-note" }, "Uses the install's setting: " + (install.reasoning_effort ? effortLabel(install.reasoning_effort) : "the model's own")) :
+              x.note ? h("span", { className: "hx-pop-note atc-effort-note" }, x.note) : null),
+            h("span", { className: "hx-check", "aria-hidden": "true" }, effort === x.id ? "✓" : ""));
+        }),
+        msg ? h("p", { className: "atc-pop-msg" }, msg) : null) : null);
+  }
+
+  /* When the agent stops to ask before a risky command: one click from the message bar. It is the install's setting
+     (Hermes's approvals.mode, the same one as Settings > Safety), so it is shown only to people who may change it,
+     and it reaches running chats too. */
+  var MODES = [
+    { id: "manual", label: "Manual", note: "Ask before every risky command" },
+    { id: "smart", label: "Smart", note: "Ask only when a command looks risky" },
+    { id: "off", label: "Off", note: "Never ask. Any command runs" }
+  ];
+  function ApprovalPicker(props) {
+    var v_ = useAgentValues(), vals = v_[0], setVals = v_[1];
+    var o = useState(false), open = o[0], setOpen = o[1];
+    var m = useState(""), msg = m[0], setMsg = m[1];
+    var b = useState(false), busy = b[0], setBusy = b[1];
+    var wrap = useRef(null);
+    useOutside(wrap, open, function () { setOpen(false); });
+    if (!vals) return null;
+    var mode = vals.approval_mode;
+    var label = (MODES.filter(function (x) { return x.id === mode; })[0] || MODES[1]).label;
+    function pick(id) {
+      if (id === mode) { setOpen(false); return; }
+      setBusy(true); setMsg("");
+      fetchJSON(SETTINGS_API + "/agent-config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approval_mode: id }) })
+        .then(function (r) { agentConfigLoad = Promise.resolve(r.values); setVals(r.values); setOpen(false); }, function (e) { setMsg(errText(e)); })
+        .then(function () { setBusy(false); });
+    }
+    return h("div", { className: "atc-approve-mode hx-menu-wrap", ref: wrap },
+      h("button", { type: "button", className: "hx-pill-btn atc-mode-btn" + (mode === "off" ? " atc-mode-off" : ""),
+        title: "Approvals: " + label, "aria-label": "Approvals: " + label, "aria-haspopup": "menu", "aria-expanded": open ? "true" : "false",
+        disabled: !!props.disabled || busy, onClick: function () { setOpen(!open); setMsg(""); } },
+        h("svg", { viewBox: "0 0 24 24", width: 13, height: 13, fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" }, h("path", { d: "M12 3 5 6v5c0 4.5 3 8.5 7 10 4-1.5 7-5.5 7-10V6l-7-3z" })),
+        h("span", { className: "atc-mode-label" }, label), Caret()),
+      open ? h("div", { className: "hx-pop hx-pop-end atc-mode-pop", role: "menu" },
+        h("div", { className: "hx-pop-head" }, "Ask before risky commands"),
+        MODES.map(function (x) {
+          return h("button", { type: "button", role: "menuitemradio", "aria-checked": mode === x.id ? "true" : "false", key: x.id, disabled: busy,
+            className: "hx-pop-row atc-mode-row" + (mode === x.id ? " atc-mode-row-on" : ""), onClick: function () { pick(x.id); } },
+            h("span", { className: "hx-pop-main" }, h("span", { className: "atc-mode-name" }, x.label), h("span", { className: "hx-pop-note" }, x.note)),
+            h("span", { className: "hx-check", "aria-hidden": "true" }, mode === x.id ? "✓" : ""));
+        }),
+        h("p", { className: "hx-pop-note atc-mode-foot" }, "For every chat on this install. More in Settings > Safety."),
+        msg ? h("p", { className: "atc-pop-msg" }, msg) : null) : null);
+  }
+
+  /* ---------- the message bar's small parts (Hermes Desktop style) ---------- */
+  function Caret() {
+    return h("svg", { className: "hx-caret", viewBox: "0 0 24 24", width: 12, height: 12, fill: "none", stroke: "currentColor", strokeWidth: 2.4, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" }, h("path", { d: "m6 9 6 6 6-6" }));
+  }
+  /* Close a menu on a click outside it or on Escape. */
+  function useOutside(ref, open, close) {
+    var c = useRef(close); c.current = close;
+    useEffect(function () {
+      if (!open) return;
+      function down(e) { if (ref.current && !ref.current.contains(e.target)) c.current(); }
+      function key(e) { if (e.key === "Escape") c.current(); }
+      document.addEventListener("mousedown", down); document.addEventListener("keydown", key);
+      return function () { document.removeEventListener("mousedown", down); document.removeEventListener("keydown", key); };
+    }, [open]);
+  }
+  /* A button with a menu above it. props: label, className, trigger, align ("start" | "end"), disabled, children(close) */
+  function HxMenu(props) {
+    var o = useState(false), open = o[0], setOpen = o[1], ref = useRef(null);
+    useOutside(ref, open, function () { setOpen(false); });
+    return h("div", { className: "hx-menu-wrap", ref: ref },
+      h("button", { type: "button", className: props.className || "hx-pill-btn", "aria-label": props.label, title: props.title || props.label, "aria-haspopup": "menu",
+        "aria-expanded": open ? "true" : "false", disabled: !!props.disabled, onClick: function () { if (!open && props.onOpen) props.onOpen(); setOpen(!open); } }, props.trigger),
+      open ? h("div", { className: "hx-pop hx-pop-" + (props.align || "end"), role: "menu" }, props.children(function () { setOpen(false); })) : null);
+  }
+  window.__APP_HX__ = { HxMenu: HxMenu, Caret: Caret };   // the coding view builds its bar from the same parts
+
+  /* + : what can be added to a message. */
+  function AttachMenu(props) {
+    return h(HxMenu, { label: "Add pictures or documents", className: "hx-plus", align: "start", disabled: props.disabled,
+      trigger: h("svg", { viewBox: "0 0 24 24", width: 18, height: 18, fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", "aria-hidden": "true" }, h("path", { d: "M12 5v14M5 12h14" })) },
+      function (close) {
+        return [
+          h("div", { key: "h", className: "hx-pop-label" }, "Attach"),
+          h("button", { key: "f", type: "button", role: "menuitem", className: "hx-pop-row", onClick: function () { close(); props.onPick(); } },
+            h("span", { className: "hx-pop-icon", "aria-hidden": "true" }, "📄"), h("span", { className: "hx-pop-main" }, "Pictures and documents")),
+          h("div", { key: "s", className: "hx-pop-sep" }),
+          h("div", { key: "t", className: "hx-pop-tip" }, "Or drag them onto the chat, or paste a picture with Ctrl+V.")];
+      });
+  }
+  /* The model that answers: its name in the bar, and the way to change it (Home has the full picker, with the yes that paid models need). */
+  function ModelPill() {
+    var m = useState(null), cur = m[0], setCur = m[1];
+    useEffect(function () {
+      var gone = false;
+      fetchJSON("/api/plugins/atrium-mission/models").then(function (r) { if (!gone && r && r.current) setCur(r.current); }, function () { /* not an owner, or no picker: show the agent's name */ });
+      return function () { gone = true; };
+    }, []);
+    if (!cur) return h("span", { className: "hx-model hx-model-plain" }, "{{agent}}");
+    var left = cur.seconds_left == null ? "" : cur.seconds_left >= 3600 ? Math.floor(cur.seconds_left / 3600) + " h left" : Math.max(1, Math.round(cur.seconds_left / 60)) + " min left";
+    return h(HxMenu, { label: "Model: " + cur.label, className: "hx-pill-btn hx-model", trigger: [h("span", { key: "l", className: "hx-model-name" }, cur.label), h(Caret, { key: "c" })] }, function (close) {
+      return [
+        h("div", { key: "h", className: "hx-pop-head" }, "Answering your chats"),
+        h("div", { key: "c", className: "hx-pop-row hx-pop-static" }, h("span", { className: "hx-pop-main" }, cur.label,
+          h("span", { className: "hx-pop-note" }, cur.kind === "cloud" ? "In the cloud" + (left ? " · " + left : "") : "On this server")), h("span", { className: "hx-check", "aria-hidden": "true" }, "✓")),
+        h("div", { key: "s", className: "hx-pop-sep" }),
+        h("a", { key: "a", role: "menuitem", className: "hx-pop-row", href: "/", onClick: close }, h("span", { className: "hx-pop-main" }, "Change model on Home"), h("span", { className: "hx-pop-more", "aria-hidden": "true" }, "›"))];
+    });
+  }
+  /* The ▾ beside the mic: read replies aloud, and the way to the voice settings. */
+  function VoiceMenu() {
+    var o = useState(readAloudOn()), on = o[0], setOn = o[1];
+    if (!Voice.available()) return null;
+    function toggle() {
+      var v = !on;
+      try { window.localStorage.setItem("atc.readaloud", v ? "1" : "0"); } catch (x) { /* private mode: lasts until reload */ }
+      setOn(v);
+      if (!v) Voice.stop();
+      window.dispatchEvent(new Event("atrium:readaloud"));
+    }
+    return h(HxMenu, { label: "Voice options", className: "hx-iconbtn hx-voice-toggle", trigger: h(Caret, null), onOpen: function () { setOn(readAloudOn()); } }, function () {
+      return [
+        h("button", { key: "r", type: "button", role: "menuitemcheckbox", "aria-checked": on ? "true" : "false", className: "hx-pop-row", onClick: toggle },
+          h("span", { className: "hx-switch" + (on ? " hx-switch-on" : ""), "aria-hidden": "true" }), h("span", { className: "hx-pop-main" }, "Read replies aloud")),
+        h("div", { key: "s", className: "hx-pop-sep" }),
+        h("a", { key: "v", role: "menuitem", className: "hx-pop-row", href: "/settings" }, h("span", { className: "hx-pop-main" }, "Voice settings"), h("span", { className: "hx-pop-more", "aria-hidden": "true" }, "›"))];
+    });
+  }
+
   function ActionsButton() {
     var o = useState(false), open = o[0], setOpen = o[1];
     var d = useState({ pending: [], recent: [], log: [] }), data = d[0], setData = d[1];
@@ -1117,7 +1367,7 @@
         h("p", { className: "atc-pop-text" }, !supported
           ? (isIOS() && !isStandalone() ? "On iPhone and iPad, add {{agent}} to your Home Screen first (Share, then Add to Home Screen), then open it from there and turn notifications on." : "This browser cannot show notifications.")
           : denied ? "Notifications are blocked for this site. Allow them in the browser's site settings, then come back."
-          : on ? "On for this device. {{agent}} pings you when she finishes or needs your approval, even with this page closed."
+          : on ? "On for this device. {{agent}} pings you when it finishes or needs your approval, even with this page closed."
           : "Get a ping when {{agent}} finishes or needs your approval, even with this page closed."),
         h("div", { className: "atc-pop-actions" },
           supported && !denied ? (on
@@ -1126,7 +1376,7 @@
             : h("button", { type: "button", className: "atc-btn atc-btn-primary atc-btn-small", disabled: busy, onClick: enable }, "Turn on")) : null,
           canInstall ? h("button", { type: "button", className: "atc-btn atc-btn-small", onClick: install }, "Install app") : null),
         msg ? h("p", { className: "atc-pop-msg" }, msg) : null,
-        h("p", { className: "atc-pop-note" }, isStandalone() ? "Running as an app." : "Tip: install {{agent}} as an app for a home-screen icon. Your phone needs a private way to reach her, such as a VPN you run.")) : null);
+        h("p", { className: "atc-pop-note" }, isStandalone() ? "Running as an app." : "Tip: install {{agent}} as an app for a home-screen icon. Your phone needs a private way to reach it, such as a VPN you run.")) : null);
   }
 
   /* ---------- sidebar: past chats ---------- */
@@ -1169,7 +1419,17 @@
     all.forEach(function (c) { if (c.source && sources.indexOf(c.source) < 0) sources.push(c.source); });
     sources.sort();
 
+    var code = props.code, codeHere = !!code && scope === "mine" && view === "active";
+    var np = useState(false), newProj = np[0], setNewProj = np[1], pn = useState(""), projName = pn[0], setProjName = pn[1];
+    var pg = useState(""), projGit = pg[0], setProjGit = pg[1], pe = useState(""), projErr = pe[0], setProjErr = pe[1];
+    function createProj() {
+      var n = projName.trim();
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/.test(n)) { setProjErr("Use letters, numbers, dots, dashes or underscores (no spaces), up to 60."); return; }
+      setProjErr("");
+      props.onCreateProject(n, projGit.trim()).then(function () { setNewProj(false); setProjName(""); setProjGit(""); }, function (e) { setProjErr(errText(e)); });
+    }
     var list = all.filter(function (c) {
+      if (code && scope === "mine" && /^atrium-chat-code/.test(c.id)) return false;    // coding chats are listed under their project
       if (scope === "mine" && !isMine(c)) return false;
       if (view === "archived" ? !c.archived : c.archived) return false;
       if (scope === "all" && srcFilter && c.source !== srcFilter) return false;
@@ -1195,6 +1455,28 @@
       });
       groups = groups.filter(function (g) { return g.nodes.length; });
     }
+    /* Projects: one group per project, its coding chats newest first; the open project also shows its linked card's worker runs */
+    if (codeHere) {
+      var needle = query.trim().toLowerCase(), w = props.work;
+      var codeTime = function (s) { return toMs(s.last_active); };
+      var codeRow = function (s, ro) { var r = {}; Object.keys(s).forEach(function (k) { r[k] = s[k]; }); r._code = true; r.readOnly = !!ro; return r; };
+      var hit = function (s) { return !needle || String(s.title || "").toLowerCase().indexOf(needle) >= 0; };
+      var pgroups = code.projects.map(function (p) {
+        var label = p.label || p.name, on = !!w && w.project === p.name;
+        var rows = code.sessions.filter(function (s) { return s.project === p.name && hit(s); }).map(function (s) { return codeRow(s); });
+        return { key: "p:" + p.name, label: "📁 " + label + (p.dirty ? "  · " + p.dirty + " changed" : ""), on: on, nodes: S.tree(rows, codeTime),
+          empty: on && !needle ? "No sessions yet." : null, add: { label: "New chat in " + label, onClick: function () { props.onWork(p.name, ""); } },
+          menuLabel: "Project actions", menu: [
+            { label: "Rename project", onClick: function () { props.onEditProject(p, false); } },
+            { label: "Remove from project list", danger: true, onClick: function () { props.onEditProject(p, true); } }] };
+      }).filter(function (g) { return g.on || g.nodes.length || !needle; });
+      var rel = (code.related || []).filter(hit).map(function (s) { var r = codeRow(s, true); r.project = w && w.project; return r; });
+      if (rel.length) pgroups.push({ key: "p:related", label: "Related work · read only", nodes: S.tree(rel, codeTime) });
+      var head = { label: "Projects", add: { label: "New project", onClick: function () { setNewProj(!newProj); } } };
+      if (pgroups.length) pgroups[0].heading = head;
+      else pgroups.push({ key: "p:none", label: "", nodes: [], heading: head, empty: "No projects yet." });
+      groups = groups.concat(pgroups);
+    }
     var selIds = Object.keys(selected).filter(function (k) { return selected[k]; });
 
     function toggleSel(id) {
@@ -1208,6 +1490,10 @@
       props.onBulk(action, ids);
     }
     function menu(c) {
+      if (c._code) return c.readOnly ? [] : [
+        { label: "Rename", rename: true },
+        { label: "New chat from here", onClick: function () { props.onWork(c.project, "", false, { id: c.id, title: c.title }); } },
+        { label: "Delete", danger: true, confirm: "Delete this coding chat for good? The project's files stay.", onClick: function () { props.onDeleteWork(c); } }];
       return [
         { label: c.pinned ? "Unpin" : "Pin", onClick: function () { props.onPin(c, !c.pinned); } },
         { label: "Rename", rename: true },
@@ -1230,6 +1516,13 @@
       ] }),
       searchOpen || query ? h("input", { className: "asl-search", type: "search", placeholder: "Search conversations", "aria-label": "Search conversations", autoFocus: true, value: query,
         onChange: function (e) { setQuery(e.target.value); }, onKeyDown: function (e) { if (e.key === "Escape") { setQuery(""); setSearchOpen(false); } } }) : null,
+      newProj && codeHere ? h("div", { className: "asl-panel atc-newproj", role: "group", "aria-label": "New project" },
+        h("div", { className: "asl-panel-label" }, "New project"),
+        h("input", { className: "asl-search", placeholder: "Folder name, for example my-site", "aria-label": "Project folder name", autoFocus: true, value: projName, onChange: function (e) { setProjName(e.target.value); },
+          onKeyDown: function (e) { if (e.key === "Enter") createProj(); else if (e.key === "Escape") setNewProj(false); } }),
+        h("input", { className: "asl-search", placeholder: "Git address to copy (optional)", "aria-label": "Git address", value: projGit, onChange: function (e) { setProjGit(e.target.value); } }),
+        projErr ? h("div", { className: "atc-msg-err" }, projErr) : null,
+        h("div", { className: "asl-choices" }, h("button", { type: "button", className: "asl-mini", disabled: !projName.trim(), onClick: createProj }, "Create"), h("button", { type: "button", className: "asl-mini", onClick: function () { setNewProj(false); } }, "Cancel"))) : null,
       filterOpen ? h("div", { className: "asl-panel", role: "group", "aria-label": "Which conversations to show" },
         h("div", { className: "asl-panel-label" }, "Show"),
         h("div", { className: "asl-choices" },
@@ -1255,8 +1548,10 @@
              h("button", { key: "c", type: "button", className: "asl-mini", onClick: endSelect }, "Cancel")]) : null,
       props.error ? h("div", { className: "atc-msg-err" }, props.error) : null,
       h(S.SessionList, {
-        groups: groups, activeId: props.activeId, storeKey: "atrium.chat.list", rowClass: "atc-chatitem", activeClass: "atc-chatitem-active", menuLabel: "Conversation actions",
-        titleOf: chatTitle, onOpen: props.onPick, onRename: props.onRename, menu: menu, selecting: selecting, selected: selected, onToggle: toggleSel,
+        groups: groups, activeId: props.activeId, dot: props.dot, storeKey: "atrium.chat.list", rowClass: "atc-chatitem", activeClass: "atc-chatitem-active", menuLabel: "Conversation actions",
+        titleOf: function (c) { return c._code ? String(c.title || "Coding session") : chatTitle(c); },
+        onOpen: function (c) { if (c._code) props.onWork(c.project, c.id, c.readOnly); else props.onPick(c); },
+        onRename: function (c, t) { if (c._code) props.onRenameWork(c, t); else props.onRename(c, t); }, menu: menu, selecting: selecting, selected: selected, onToggle: toggleSel,
         meta: function (c) { return ago(c.last_active || c.started_at).replace(" ago", ""); },
         empty: props.loaded ? (query ? "Nothing matches." : view === "archived" ? "No archived conversations." : scope === "mine" ? "No chats yet. Your conversations will show up here." : "No conversations.") : "Loading…"
       }));
@@ -1297,12 +1592,19 @@
         shown.msgs.push(sp.text === m.text ? m : Object.assign({}, m, { text: sp.text }));
       } else shown.msgs.push(m);
     });
-    var d = useState(""), draft = d[0], setDraft = d[1];
+    /* what is typed stays with its chat: switching chats (or reloading) brings it back. Pictures and documents do not. */
+    function drafts() { return (window.__APP_SESSIONS__ && window.__APP_SESSIONS__.drafts) || { get: function () { return ""; }, set: function () {} }; }
+    var d = useState(function () { return drafts().get("new"); }), draft = d[0], setDraft = d[1];
+    var draftKeyRef = useRef("new");                    // which chat the text in the box belongs to: its id, or "new"
+    useEffect(function () { drafts().set(draftKeyRef.current, draft); }, [draft]);
+    function switchDraft(key) { draftKeyRef.current = key; setDraft(drafts().get(key)); }
     // "Give this to the agent" from the Room opens a new chat with the text already in the box (never sent automatically)
     useEffect(function () {
       try {
-        var q = new URLSearchParams(window.location.search).get("draft");
-        if (q) { setDraft(q.slice(0, 6000)); window.history.replaceState(null, "", window.location.pathname); }
+        var sp = new URLSearchParams(window.location.search), q = sp.get("draft");
+        if (q && sp.get("project") && workRef.current) setWork(Object.assign({}, workRef.current, { draft: q.slice(0, 6000) }));   // "chat about this" from the idea pipeline
+        else if (q) setDraft(q.slice(0, 6000));
+        if (q || sp.get("project")) window.history.replaceState(null, "", window.location.pathname);
       } catch (x) { /* no URL support */ }
     }, []);
     var f = useState([]), files = f[0], setFiles = f[1];
@@ -1312,12 +1614,60 @@
     var zm = useState(""), zoom = zm[0], setZoom = zm[1];
     var vw = useState(null), viewing = vw[0], setViewing = vw[1];
     var r = useState(null), run = r[0], setRun = r[1];
-    var qd = useState([]), queued = qd[0], setQueued = qd[1];   // added while the agent worked but not taken: sent as the next message
+    var qd = useState([]), queued = qd[0], setQueued = qd[1];   // waiting for the turn to end, shown above the box: sent as the next message
+    var qh = useState(false), queueHold = qh[0], setQueueHold = qh[1];   // one of them is being edited: wait for it
     var er = useState(""), err = er[0], setErr = er[1];
     var o = useState(false), sideOpen = o[0], setSideOpen = o[1];
     var on = useState(null), online = on[0], setOnline = on[1];
     var nm = useState(""), userName = nm[0], setUserName = nm[1];
     var ld = useState(false), loadingChat = ld[0], setLoadingChat = ld[1];
+    var loadingRef = useRef(false); loadingRef.current = loadingChat;
+    var ac = useState({}), activeRuns = ac[0], setActiveRuns = ac[1];        // { session id: "working" | "approval" } from the server, every few seconds
+    var cst = useState({ id: "", kind: "" }), codeStatus = cst[0], setCodeStatus = cst[1];   // what the open coding chat reports about itself
+    var seenRef = useRef(null); if (!seenRef.current) seenRef.current = loadSeen();
+    var sn = useState(0), setSeenTick = sn[1];
+
+    /* Coding lives in this page too: a chat can belong to a project (owners, when the coding workspace is set up). Such a
+       chat is drawn by the coding view (code/index.js) in the middle; the list on the left holds both kinds. */
+    var CODECHAT = window.__APP_CODE_CHAT__;
+    var cdx = useState(null), code = cdx[0], setCode = cdx[1];                 // { projects, sessions, related } or null
+    var wk = useState(function () {
+      try {
+        var qp = new URLSearchParams(window.location.search).get("project");
+        if (qp && /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/.test(qp)) return { project: qp, session: "" };
+        if (!chatOption("resume", true)) return null;
+        var v = JSON.parse(window.localStorage.getItem("atc.work") || "null");
+        if (v && typeof v.project === "string" && typeof v.session === "string") return { project: v.project, session: v.session };
+      } catch (x) { /* nothing saved */ }
+      return null;
+    }), work = wk[0], setWork = wk[1];                                         // the open coding chat: { project, session, readOnly, from, draft }
+    var workRef = useRef(work); workRef.current = work;
+    useEffect(function () { try { window.localStorage.setItem("atc.work", JSON.stringify(work && !work.readOnly ? { project: work.project, session: work.session || "" } : null)); } catch (x) { /* storage blocked */ } }, [work && work.project, work && work.session]);
+    var codeVersion = useRef(0);
+    function loadCode() {
+      if (!CODECHAT) return;
+      var version = ++codeVersion.current, w = workRef.current;
+      fetchJSON("/api/code/status").then(function (s) {
+        if (!(s && s.configured && s.up)) { if (version === codeVersion.current) { setCode(null); setWork(null); } return; }
+        return Promise.all([fetchJSON("/api/code/projects"), fetchJSON("/api/code/sessions?all=1" + (w && w.project ? "&project=" + encodeURIComponent(w.project) : ""))]).then(function (r) {
+          if (version !== codeVersion.current) return;
+          setCode({ projects: (r[0] && r[0].projects) || [], sessions: (r[1] && r[1].sessions) || [], related: (r[1] && r[1].related) || [] });
+        });
+      }).catch(function () { if (version === codeVersion.current) { setCode(null); setWork(null); } });      // not an owner, or no workspace: plain chat only
+    }
+    useEffect(loadCode, [work && work.project]);
+    function openWork(project, session, readOnly, from) {
+      if (runRef.current) return;                                              // a plain chat is still answering
+      setSideOpen(false); setErr("");
+      setWork({ project: project, session: session || "", readOnly: !!readOnly, from: from || null });
+    }
+    function workSession(id) {
+      var w = workRef.current;
+      if (!w || w.session === id) return;
+      setWork(Object.assign({}, w, { session: id, from: null, draft: "", readOnly: false }));
+      loadCode();
+    }
+    function leaveWork() { if (workRef.current) setWork(null); }
 
     var cpn = useState(function () {
       try { var v = window.localStorage.getItem("atrium:companion"); if (v === "0") return false; if (v === "1") return true; } catch (x) { /* storage blocked */ }
@@ -1339,10 +1689,12 @@
 
     var selection = useRef(0), draftVersion = useRef(0);
     var curRef = useRef(cur); curRef.current = cur;
+    var syncRef = useRef({ id: "", state: null });   // how much of the saved transcript the open chat already shows (chatsync.js)
     var runRef = useRef(run); runRef.current = run;
     var threadRef = useRef(null), stickRef = useRef(true), taRef = useRef(null), fileRef = useRef(null);
     var stopStreamRef = useRef(null), finishedRef = useRef({}), endedRef = useRef(""), restoredRef = useRef(false), startChatRef = useRef(null);
     var parentRef = useRef(null);                       // the chat a new chat was started from ("New chat from here")
+    var reasoningPending = useRef("");                  // effort picked in a brand-new chat, before it has a session id
     var ft = useState(""), fromTitle = ft[0], setFromTitle = ft[1];
     if (startChatRef.current === null) startChatRef.current = rememberedChat();         // read before the line below overwrites it
     useEffect(function () { try { window.localStorage.setItem("atc.chat", cur.id || ""); } catch (x) { /* storage blocked */ } }, [cur.id]);
@@ -1377,7 +1729,7 @@
         setChats(mine); setChatsLoaded(true); setChatsErr("");
         if (!restoredRef.current) {                     // after a reload, reopen the chat that was open (and follow its turn if one is still working)
           restoredRef.current = true;
-          var last = startChatRef.current;
+          var last = workRef.current ? "" : startChatRef.current;        // a coding chat was open: that one comes back instead
           var was = last ? mine.filter(function (x) { return x.id === last; })[0] : null;
           if (was && !curRef.current.id && !runRef.current) openChat(was);
           else if (last) {                              // not listed yet (a first message still being answered): open it only if a turn is working
@@ -1404,6 +1756,38 @@
       }, function () {});
       return function () { if (stopStreamRef.current) stopStreamRef.current(); };
     }, []);
+
+    /* the status dots: which chats have a turn working or waiting for approval, wherever it was started. When one stops,
+       the lists are read again, so its new reply shows as unread. */
+    var activeRef = useRef({});
+    useEffect(function () {
+      var alive = true, busy = false;
+      function poll() {
+        if (busy) return;
+        busy = true;
+        fetchJSON(API + "/sessions/active").then(function (r) {
+          busy = false;
+          if (!alive) return;
+          var next = (r && r.sessions && typeof r.sessions === "object") ? r.sessions : {}, prev = activeRef.current;
+          var ended = Object.keys(prev).some(function (k) { return !next[k]; });
+          if (Object.keys(prev).length !== Object.keys(next).length || ended || Object.keys(next).some(function (k) { return prev[k] !== next[k]; })) {
+            activeRef.current = next; setActiveRuns(next);
+          }
+          if (ended) { loadChats(); loadCode(); }
+        }, function () { busy = false; });
+      }
+      poll();
+      var every = window.atriumEvery || function (fn, ms) { var iv = setInterval(fn, ms); return function () { clearInterval(iv); }; };
+      var stop = every(poll, 5000);
+      return function () { alive = false; stop(); };
+    }, []);
+    function onCodeStatus(id, kind) {
+      setCodeStatus(function (p) {
+        if (p.id === id && p.kind === kind) return p;
+        if (p.kind && !kind) setTimeout(loadCode, 0);                     // a coding turn ended: its new activity time comes with the list
+        return { id: id || "", kind: kind || "" };
+      });
+    }
 
     /* keep the newest message in view unless the reader scrolled up */
     useEffect(function () {
@@ -1449,6 +1833,45 @@
       return function () { alive = false; clearInterval(timer); };
     }, [runId]);
 
+    /* while the open chat is idle, pick up what lands in it from elsewhere: a turn started on another device or by a
+       background job (followed live, as if this window had started it), and messages saved without a turn this window
+       saw. The dashboard has no chat-level event stream, so the saved transcript is read every few seconds. */
+    var chatId = cur.id;
+    useEffect(function () {
+      if (!chatId || !SYNC) return undefined;
+      var alive = true, busy = false;
+      function tick() {
+        if (!alive || busy || document.visibilityState === "hidden") return;
+        if (runRef.current || loadingRef.current || curRef.current.id !== chatId) {   // a turn this window follows: its stream covers it
+          if (syncRef.current.id === chatId && syncRef.current.state) syncRef.current.state.rebase = true;
+          return;
+        }
+        busy = true;
+        fetchJSON(API + "/sessions/" + encodeURIComponent(chatId) + "/run").then(function (r) {
+          var lr = r && r.run;
+          if (!alive || runRef.current || curRef.current.id !== chatId) return null;
+          if (lr && lr.run_id && !RUN_ENDED[lr.status] && !finishedRef.current[lr.run_id]) {
+            setCur(function (p) { return p.id === chatId ? { id: p.id, title: p.title, msgs: p.msgs.concat([{ role: "assistant", text: "", tools: [], streaming: true, error: null }]) } : p; });
+            if (syncRef.current.id === chatId && syncRef.current.state) syncRef.current.state.rebase = true;
+            attachRun(lr);
+            return null;
+          }
+          return fetchJSON("/api/sessions/" + encodeURIComponent(chatId) + "/messages?limit=500&order=oldest").then(function (res) {
+            if (!alive || runRef.current || curRef.current.id !== chatId) return;
+            var s = syncRef.current.id === chatId ? syncRef.current.state : null;
+            var out = SYNC.step(s, SYNC.toMessages((res && res.messages) || []));
+            syncRef.current = { id: chatId, state: out.state };
+            if (out.append.length) {
+              setCur(function (p) { return p.id === chatId ? { id: p.id, title: p.title, msgs: p.msgs.concat(out.append) } : p; });
+              loadChats();
+            }
+          });
+        }).then(function () { busy = false; }, function () { busy = false; });
+      }
+      var iv = setInterval(tick, SYNC.EVERY_MS);
+      return function () { alive = false; clearInterval(iv); };
+    }, [chatId]);
+
     function finalize(id, res) {
       if (finishedRef.current[id]) return;
       finishedRef.current[id] = true;
@@ -1470,7 +1893,11 @@
       // what was added while it worked but reached it too late (no tool call came after it) goes as the next message
       var left = res && typeof res.pending_steer === "string" ? res.pending_steer : "";
       var unread = left ? chat.msgs.filter(function (m) { return m.steer === "sent" && m.run === id && left.indexOf(m.text) >= 0; }) : [];
-      if (unread.length) setQueued(function (q) { return q.concat(unread.map(function (m) { return { qid: m.qid, text: m.text }; })); });
+      if (unread.length) {
+        var gone = unread.map(function (m) { return m.qid; });
+        setCur(function (p) { return { id: p.id, title: p.title, msgs: p.msgs.filter(function (m) { return gone.indexOf(m.qid) < 0; }) }; });
+        setQueued(function (q) { return q.concat(unread.map(function (m) { return { qid: m.qid, text: m.text }; })); });
+      }
       if (ended && Voice.liveActive()) Voice.stop();
       if (!ended && readAloudOn() && !window.__ATRIUM_AVATAR__) {
         var lastA = null;
@@ -1551,6 +1978,7 @@
       var full = buildMessage(text, files);
       var sentImages = images.map(function (x) { return x.url; });
       clearDraft();
+      drafts().set(draftKeyRef.current, "");            // sent: nothing is left to keep for this chat
       startRun(full, sentImages, text, null);
     }
 
@@ -1574,17 +2002,31 @@
       });
       draftVersion.current++;
       setDraft("");
-      function later() {
-        setCur(function (p) { return { id: p.id, title: p.title, msgs: p.msgs.map(function (m) { return m.qid === qid ? Object.assign({}, m, { steer: "queued" }) : m; }) }; });
+      function later() {                                // it could not reach the run: it waits in the queue above the box instead
+        setCur(function (p) { return { id: p.id, title: p.title, msgs: p.msgs.filter(function (m) { return m.qid !== qid; }) }; });
         setQueued(function (q) { return q.concat([{ qid: qid, text: text }]); });
       }
       if (!rr.id || text.length > STEER_MAX) { later(); return; }
       postJSON("/runs/" + encodeURIComponent(rr.id) + "/steer", { text: text }).then(function () {}, later);
     }
+    /* Queue instead of adding it now (Alt+Enter, or the queue button): it waits above the box, where it can still be
+       changed or taken back, and goes as the next message when the turn ends. */
+    function queueNow() {
+      var text = draft.trim();
+      if (!runRef.current || !text || loadingChat) return;
+      setErr("");
+      setQueued(function (q) { return q.concat([{ qid: "q" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), text: text }]); });
+      draftVersion.current++;
+      setDraft("");
+    }
+    function editQueued(qid, text) {
+      setQueued(function (q) { return text ? q.map(function (x) { return x.qid === qid ? { qid: x.qid, text: text } : x; }) : q.filter(function (x) { return x.qid !== qid; }); });
+    }
+    function removeQueued(qid) { setQueued(function (q) { return q.filter(function (x) { return x.qid !== qid; }); }); }
 
     /* the run has ended: what was waiting goes as the next message (or back into the box if the run was stopped) */
     useEffect(function () {
-      if (run || !queued.length || loadingChat) return;
+      if (run || !queued.length || loadingChat || queueHold) return;
       var qids = queued.map(function (x) { return x.qid; });
       var text = queued.map(function (x) { return x.text; }).join("\n\n");
       setQueued([]);
@@ -1594,12 +2036,13 @@
         return;
       }
       startRun(text, [], text, qids);
-    }, [run, queued, loadingChat]);
+    }, [run, queued, loadingChat, queueHold]);
 
     function startRun(full, sentImages, text, drop) {
       var chat = curRef.current;
       var id = chat.id || newId();
       var base = drop ? chat.msgs.filter(function (m) { return drop.indexOf(m.qid) < 0; }) : chat.msgs;
+      draftKeyRef.current = id;                         // a new chat's box now belongs to the chat it became
       setErr("");
       stickRef.current = true;
       setCur({
@@ -1611,6 +2054,7 @@
       try { window.dispatchEvent(new CustomEvent("atrium:avatar-event", { detail: { kind: "send", text: text } })); } catch (x) { /* old browser */ }
       var body = { session_id: id, message: full, images: sentImages };
       if (!chat.id && parentRef.current) body.parent_session = parentRef.current;     // a new chat started from another one
+      if (!chat.id && reasoningPending.current && reasoningPending.current !== "default") body.reasoning = reasoningPending.current;   // effort picked before this chat had an id
       parentRef.current = null; setFromTitle("");
       postJSON("/send", body).then(function (res) {
         var rid = res.run_id;
@@ -1629,12 +2073,21 @@
       postJSON("/runs/" + encodeURIComponent(rr.id) + "/stop", {}).then(function () {}, function (e) { setErr(errText(e)); });
     }
 
-    function choose(ctrl, rid, choice, shownRunId) {
+    function choose(ctrl, rid, choice, shownRunId, reason) {
       var rr = runRef.current;
       if (!rr || rr.id !== shownRunId) return Promise.reject(new Error("This approval is no longer pending."));
       var gen = ctrl.execution_generation != null ? ctrl.execution_generation : rr.gen;
       var body = { request_id: String(rid), choice: choice };
       if (gen != null) body.execution_generation = gen;
+      if (choice === "deny" && typeof reason === "string" && reason.trim()) body.reason = reason.trim();
+      if (choice === "always") {
+        // "Always allow" adds the command to the agent's allowlist first (read it, add it, save the whole list),
+        // then approves this run once: the entry covers the command from now on.
+        return window.__APP_CHAT_APPROVAL__.allowAlways(ctrl, SETTINGS_DEPS).then(function () {
+          body.choice = "once";
+          return postJSON("/runs/" + encodeURIComponent(rr.id) + "/approval", body);
+        });
+      }
       return postJSON("/runs/" + encodeURIComponent(rr.id) + "/approval", body);
     }
 
@@ -1647,10 +2100,12 @@
     function newChat(from) {
       if (runRef.current) return;
       parentRef.current = from && typeof from.id === "string" ? from.id : null;
+      reasoningPending.current = "";
       setFromTitle(parentRef.current ? chatTitle(from) : "");
+      leaveWork();
       setCur({ id: "", title: "", msgs: [] });
       selection.current++; setLoadingChat(false);
-      clearDraft(); setErr(""); setSideOpen(false);
+      clearDraft(); switchDraft("new"); setErr(""); setSideOpen(false);
       setTimeout(function () { if (taRef.current) taRef.current.focus(); }, 50);
     }
 
@@ -1658,20 +2113,13 @@
       if (runRef.current) return;
       parentRef.current = null; setFromTitle("");
       setSideOpen(false); setErr("");
+      leaveWork();
       if (curRef.current.id === chat.id) return;
       var request = ++selection.current;
-      clearDraft(); setLoadingChat(true);
+      clearDraft(); switchDraft(chat.id); setLoadingChat(true);
       setCur({ id: chat.id, title: chatTitle(chat), msgs: [] });
       var saved = fetchJSON("/api/sessions/" + encodeURIComponent(chat.id) + "/messages?limit=500&order=oldest").then(function (res) {
-        var rows = (res && res.messages) || [];
-        var msgs = [], tools = [];
-        rows.forEach(function (x) {
-          var content = typeof x.content === "string" ? x.content : "";
-          if (x.role === "tool") { tools.push({ id: x.tool_call_id || String(tools.length), name: String(x.tool_name || "tool"), preview: "", status: "done" }); }
-          else if (x.role === "user" && content) { msgs.push({ role: "user", text: content }); tools = []; }
-          else if (x.role === "assistant" && content) { msgs.push({ role: "assistant", text: content, tools: tools, streaming: false, error: null }); tools = []; }
-        });
-        return { msgs: msgs };
+        return { msgs: SYNC.toMessages((res && res.messages) || []) };
       }, function (e) { return { error: e }; });
       // a turn may still be working in this chat (the page was reloaded, or the chat opened again): follow it as if the page never left
       var working = fetchJSON(API + "/sessions/" + encodeURIComponent(chat.id) + "/run").then(function (r) {
@@ -1684,6 +2132,7 @@
         setLoadingChat(false);
         if (got.error && !lr) { setErr("Could not open that chat: " + errText(got.error)); return; }
         var msgs = got.msgs || [];
+        syncRef.current = { id: chat.id, state: { count: msgs.length, rebase: !!lr } };
         if (lr && !runRef.current) msgs = msgs.concat([{ role: "assistant", text: "", tools: [], streaming: true, error: null }]);
         setCur(function (p) { return p.id === chat.id ? { id: p.id, title: p.title, msgs: msgs } : p; });
         stickRef.current = true;
@@ -1708,9 +2157,41 @@
 
     function deleteChat(chat) {
       deleteSession(chat.id).then(function () {
+        drafts().set(chat.id, "");
         if (curRef.current.id === chat.id) setCur({ id: "", title: "", msgs: [] });
         loadChats();
       }, function (e) { setErr("Could not delete: " + errText(e)); });
+    }
+
+    /* coding chats and projects */
+    function renameWork(s, title) { renameSession(s.id, title).then(loadCode, function (e) { setErr("Could not rename: " + errText(e)); }); }
+    function deleteWork(s) {
+      deleteSession(s.id).then(function () {
+        drafts().set("code:" + (s.project || "") + ":" + s.id, "");
+        var w = workRef.current;
+        if (w && w.session === s.id) setWork(Object.assign({}, w, { session: "" }));
+        loadCode();
+      }, function (e) { setErr("Could not delete: " + errText(e)); });
+    }
+    function editProject(p, remove) {
+      var label = p.label || p.name, options;
+      if (remove) {
+        if (!window.confirm('Remove "' + label + '" from the project list? Its files and uncommitted changes stay in ' + p.name + '.')) return;
+        options = { method: "DELETE" };
+      } else {
+        var next = window.prompt("Rename project in the list", label);
+        if (next === null || !next.trim() || next.trim() === label) return;
+        if (next.trim().length > 100) { setErr("Enter a project name of up to 100 characters."); return; }
+        options = { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ label: next.trim() }) };
+      }
+      fetchJSON("/api/code/projects/" + encodeURIComponent(p.name), options).then(function () {
+        if (remove && workRef.current && workRef.current.project === p.name) setWork(null);
+        loadCode();
+      }, function (e) { setErr(errText(e)); });
+    }
+    function createProject(name, git) {
+      return fetchJSON("/api/code/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name, git_url: git || undefined }) })
+        .then(function () { openWork(name, ""); loadCode(); });
     }
 
     function archiveChat(chat, flag) {
@@ -1830,6 +2311,7 @@
     }
 
     function onKey(ev) {
+      if (ev.key === "Enter" && ev.altKey && !ev.isComposing && runRef.current) { ev.preventDefault(); queueNow(); return; }
       if (ev.key === "Enter" && !ev.shiftKey && !coarse && !ev.isComposing) { ev.preventDefault(); send(); }
     }
 
@@ -1839,6 +2321,8 @@
     }
 
     var busy = !!run;
+    var workTitle = "";
+    if (work && code) (code.sessions.concat(code.related || [])).forEach(function (s) { if (s.id === work.session) workTitle = String(s.title || ""); });
     var curChat = null;
     chats.forEach(function (x) { if (x.id === cur.id) curChat = x; });
     var readOnly = !!cur.id && !isMine({ id: cur.id });
@@ -1848,11 +2332,39 @@
     var UIx = window.__ATRIUM_UI__ || {};
     var showCompanion = companion && !showEmpty && !!UIx.Orb;
     var showAvatarComp = companion && !!UIx.Orb && heroMode === "avatar" && !!UIx.AvatarHero && !avFailed;   // stays mounted on the empty screen so the 3D character is not reloaded
+    /* the mark on each row: working / waiting for approval (this window's turn, the open coding chat, or the server's
+       list), else "unread" when the chat has activity newer than when it was last open here */
+    var openId = work ? work.session : cur.id;
+    var localKind = cur.id && run ? ((run.pending && run.pending.length) ? "approval" : "working") : "";
+    function rowTime(row) { return toMs(row.last_active || row.last_activity_at || row.started_at); }
+    function dotFor(row) {
+      if (!row || !row.id) return "";
+      if (!work && row.id === cur.id && localKind) return localKind;
+      if (work && row.id === codeStatus.id && codeStatus.id === work.session) { if (codeStatus.kind) return codeStatus.kind; }
+      else if (activeRuns[row.id]) return activeRuns[row.id];
+      if (row.id === openId || row.readOnly || !(row._code || isMine(row))) return "";
+      var t = rowTime(row), seen = seenRef.current, at = seen.ids[row.id];
+      return t && t > (typeof at === "number" ? at : seen.since) ? "unread" : "";
+    }
+    var openRow = null;
+    if (openId) chats.concat(code ? code.sessions : []).forEach(function (x) { if (x.id === openId) openRow = x; });
+    var openTime = openRow ? rowTime(openRow) : 0;
+    useEffect(function () {                     // the open chat counts as seen up to its newest activity
+      if (!openId) return;
+      var seen = seenRef.current, t = Math.max(openTime || 0, 1);
+      if (seen.ids[openId] !== undefined && seen.ids[openId] >= t) return;
+      seen.ids[openId] = Math.max(t, seen.ids[openId] || 0);
+      saveSeen(seen); setSeenTick(function (n) { return n + 1; });
+    }, [openId, openTime]);
     var companionState = online === false ? "offline" : busy ? ((run && run.pending && run.pending.length) ? "waiting" : "working") : "idle";
 
     return h("div", { className: "atc-page" },
       sideOpen ? h("div", { className: "atc-scrim", onClick: function () { setSideOpen(false); } }) : null,
-      h(Sidebar, { chats: chats, loaded: chatsLoaded, error: chatsErr, activeId: cur.id, open: sideOpen, onNew: function () { newChat(); }, onBranch: newChat, onPick: openChat, onRename: renameChat, onDelete: deleteChat, onArchive: archiveChat, onPin: pinChat, onBulk: bulkAction, onClose: function () { setSideOpen(false); } }),
+      h(Sidebar, { dot: dotFor, chats: chats, loaded: chatsLoaded, error: chatsErr, activeId: work ? work.session : cur.id, open: sideOpen, onNew: function () { newChat(); }, onBranch: newChat, onPick: openChat, onRename: renameChat, onDelete: deleteChat, onArchive: archiveChat, onPin: pinChat, onBulk: bulkAction, onClose: function () { setSideOpen(false); },
+        code: code, work: work, onWork: openWork, onRenameWork: renameWork, onDeleteWork: deleteWork, onEditProject: editProject, onCreateProject: createProject }),
+      work && CODECHAT ? h("section", { className: "atc-main atc-main-code" },
+        h(CODECHAT, { project: work.project, session: work.session, readOnly: work.readOnly, from: work.from, draft: work.draft,
+          title: workTitle, onSession: workSession, onChanged: loadCode, onStatus: onCodeStatus, onMenu: function () { setSideOpen(true); } })) :
       h("section", { className: "atc-main", onDragOver: onDragOver, onDragLeave: onDragLeave, onDrop: onDrop },
         dragging ? h("div", { className: "atc-drop" }, h("div", { className: "atc-drop-box" }, "Drop pictures or documents to attach")) : null,
         h("header", { className: "atc-head" },
@@ -1865,7 +2377,7 @@
           h(ReadAloudButton, null),
           h(ActionsButton, null),
           h(NotifyButton, null),
-          UIx.Orb ? h("button", { type: "button", className: "atc-iconbtn atc-companion-btn" + (companion ? " atc-companion-on" : ""), title: companion ? "Hide her avatar" : "Show her avatar", "aria-label": companion ? "Hide her avatar" : "Show her avatar", onClick: toggleCompanion }, "◎") : null,
+          UIx.Orb ? h("button", { type: "button", className: "atc-iconbtn atc-companion-btn" + (companion ? " atc-companion-on" : ""), title: companion ? "Hide the avatar" : "Show the avatar", "aria-label": companion ? "Hide the avatar" : "Show the avatar", onClick: toggleCompanion }, "◎") : null,
           h("button", { type: "button", className: "atc-btn atc-btn-small", onClick: newChat, disabled: busy }, "New chat")),
         h("div", { className: "atc-stage" + (showCompanion ? " atc-stage-with" : "") + (showAvatarComp && !showEmpty ? " atc-stage-avatar" : "") },
         h("div", { className: "atc-thread", ref: threadRef, onScroll: onThreadScroll },
@@ -1882,6 +2394,8 @@
             "This conversation is from " + sourceLabel(curChat && curChat.source) + ". You can read it here, but replies belong there. Start a new chat to ask {{agent}} about it.",
             h("button", { type: "button", className: "atc-btn atc-btn-small", onClick: newChat }, "New chat")) : null,
           err ? h("div", { className: "atc-msg-err atc-err-bar" }, err) : null,
+          window.__APP_SESSIONS__ && window.__APP_SESSIONS__.QueuePanel ? h(window.__APP_SESSIONS__.QueuePanel, { agent: "{{agent}}", items: queued.map(function (x) { return { id: x.qid, text: x.text }; }),
+            onSave: editQueued, onRemove: removeQueued, onHold: setQueueHold }) : null,
           images.length ? h("div", { className: "atc-attached atc-attached-draft" }, images.map(function (x) {
             return h("span", { key: x.id, className: "atc-imgchip" }, h("img", { src: x.url, alt: x.name }),
               h("button", { type: "button", className: "atc-imgchip-x", "aria-label": "Remove " + x.name, onClick: function () { setImages(function (p) { return p.filter(function (y) { return y.id !== x.id; }); }); } }, "×"));
@@ -1891,7 +2405,7 @@
               h("span", { className: "atc-doc-name" }, "📄 " + d.name),
               h("span", { className: "atc-doc-meta" }, d.status === "uploading" ? "Uploading… " + sizeLabel(d.size) : (d.info.kind + " · " + sizeLabel(d.info.size) + (d.info.pages ? " · " + d.info.pages + " pages" : ""))),
               d.info ? h("button", { type: "button", className: "atc-doc-keep" + (d.keep ? " atc-doc-keep-on" : ""), title: d.keep ? "Kept for filing. Click to make it chat-only again." : "Only in this chat, removed after 30 days. Click to keep and file it.", onClick: function () { toggleKeep(d); } }, d.keep ? "Keep and file" : "Just for this chat") : null,
-              d.info && d.info.cloud ? h("span", { className: "atc-doc-warn" }, "{{agent}} is on the Claude cloud engine, so what she reads of this goes to Anthropic.") : null,
+              d.info && d.info.cloud ? h("span", { className: "atc-doc-warn" }, "{{agent}} is on the Claude cloud engine, so what it reads of this goes to Anthropic.") : null,
               d.info && d.info.scanned ? h("span", { className: "atc-doc-warn" }, "No text found. It may be a scan.") : null,
               h("button", { type: "button", className: "atc-chipx", "aria-label": "Remove " + d.name, onClick: function () { removeDoc(d); } }, "×"));
           })) : null,
@@ -1899,24 +2413,34 @@
             return h("span", { key: x.id, className: "atc-filechip" }, "📎 " + x.name,
               h("button", { type: "button", className: "atc-chipx", "aria-label": "Remove " + x.name, onClick: function () { setFiles(function (p) { return p.filter(function (y) { return y.id !== x.id; }); }); } }, "×"));
           })) : null,
-          h("div", { className: "atc-composer" },
+          /* One lane, as in Hermes Desktop: + · the text · model and effort pills · mic and its menu · the round button.
+             Long or multi-line text takes a row of its own, with the controls under it. */
+          h("div", { className: "atc-composer hx-bar1" + (/\n/.test(draft) || draft.length > 80 ? " hx-expanded" : "") + (busy ? " hx-busy" : "") },
+            h(AttachMenu, { disabled: busy || online === false, onPick: function () { if (fileRef.current) fileRef.current.click(); } }),
+            h("input", { ref: fileRef, type: "file", multiple: true, className: "atc-hidden", onChange: onFiles, accept: "image/png,image/jpeg,image/webp,image/gif,.pdf,.docx,.xlsx,.pptx,text/*,.md,.csv,.json,.jsonl,.log,.py,.js,.ts,.tsx,.jsx,.yaml,.yml,.toml,.ini,.conf,.html,.css,.sh,.xml,.sql" }),
             h("textarea", {
-              ref: taRef, className: "atc-textarea", rows: 1, value: draft, maxLength: 20000,
-              placeholder: online === false ? "{{agent}} is offline" : busy ? "Add to what {{agent}} is doing…" : "Message {{agent}}, or attach a picture or document…",
+              ref: taRef, className: "atc-textarea hx-field", rows: 1, value: draft, maxLength: 20000, "aria-label": "Message",
+              title: coarse ? undefined : busy ? "Enter adds it after the next step · Alt+Enter queues it for after" : "Enter to send · Shift+Enter for a new line",
+              placeholder: online === false ? "{{agent}} is offline" : busy ? "Add to what {{agent}} is doing…" : "Ask {{agent}} anything",
               disabled: online === false, onChange: function (e) { setDraft(e.target.value); }, onKeyDown: onKey, onPaste: onPaste
             }),
-            h("div", { className: "atc-composer-bar" },
-              h("div", { className: "atc-composer-tools" },
+            h("div", { className: "hx-tools" },
+              h(ContextMeter, { key: cur.id, id: cur.id, busy: busy }),
+              readOnly ? null : h(ModelPill, null),
+              readOnly ? null : h(ReasoningPicker, { sessionId: cur.id, pendingRef: reasoningPending }),
+              readOnly ? null : h(ApprovalPicker, null),
+              h("span", { className: "hx-voice" },
                 micSupported() ? h(Mic, { disabled: busy || online === false, onText: function (t) { setDraft(function (p) { return p && p.trim() ? p.replace(/\s+$/, "") + " " + t : t; }); }, onError: setErr }) : null,
-                h("button", { type: "button", className: "atc-iconbtn", title: "Attach a picture or document", "aria-label": "Attach a picture or document", disabled: busy || online === false, onClick: function () { if (fileRef.current) fileRef.current.click(); } },
-                  h("svg", { viewBox: "0 0 24 24", width: 18, height: 18, fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
-                    h("path", { d: "M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9" }))),
-                h("input", { ref: fileRef, type: "file", multiple: true, className: "atc-hidden", onChange: onFiles, accept: "image/png,image/jpeg,image/webp,image/gif,.pdf,.docx,.xlsx,.pptx,text/*,.md,.csv,.json,.jsonl,.log,.py,.js,.ts,.tsx,.jsx,.yaml,.yml,.toml,.ini,.conf,.html,.css,.sh,.xml,.sql" })),
-              h("div", { className: "atc-composer-send" },
-                h("span", { className: "atc-hint" }, coarse ? "" : busy ? "Enter adds it after the next step · Stop to interrupt" : "Enter to send · Shift+Enter for a new line"),
-                busy ? h("button", { type: "button", className: "atc-btn atc-btn-stop", onClick: stop }, "Stop") : null,
-                h("button", { type: "button", className: "atc-btn atc-btn-primary", disabled: busy ? !canSteer : !canSend, onClick: send, title: busy ? "{{agent}} reads it after the next step, without stopping" : undefined }, "Send")))),
-          h("div", { className: "atc-foot" }, "the agent has her tools and her normal approval rules here. She can make mistakes, so check anything important."))),
+                h(VoiceMenu, null)),
+              busy ? h("button", { type: "button", className: "hx-iconbtn hx-queue-btn", "aria-label": "Queue for after this turn", title: "Send when {{agent}} finishes (Alt+Enter; you can still change it)", disabled: !canSteer, onClick: queueNow },
+                h("svg", { viewBox: "0 0 24 24", width: 16, height: 16, fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" }, h("path", { d: "M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5M3 18l9 5 9-5" }))) : null,
+              busy && draft.trim() ? h("button", { type: "button", className: "hx-iconbtn hx-steer", "aria-label": "Send", disabled: !canSteer, onClick: send, title: "{{agent}} reads it after the next step, without stopping" },
+                h("svg", { viewBox: "0 0 24 24", width: 16, height: 16, fill: "none", stroke: "currentColor", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" }, h("path", { d: "M12 19V5M5 12l7-7 7 7" }))) : null,
+              busy ? h("button", { type: "button", className: "hx-stop", onClick: stop, "aria-label": "Stop", title: "Stop {{agent}}" }, h("span", { className: "hx-stop-sq" })) :
+              h("button", { type: "button", className: "hx-send", "aria-label": "Send", disabled: !canSend, onClick: send, title: "Send" },
+                h("svg", { viewBox: "0 0 24 24", width: 18, height: 18, fill: "none", stroke: "currentColor", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" }, h("path", { d: "M12 19V5M5 12l7-7 7 7" })))),
+            h("span", { className: "hx-glow", "aria-hidden": "true" })),
+          h("div", { className: "atc-foot" }, "the agent has its tools and its normal approval rules here. It can make mistakes, so check anything important."))),
       zoom ? h("div", { className: "atc-lightbox", onClick: function () { setZoom(""); } },
         h("img", { src: zoom, alt: "Attached picture" }),
         h("button", { type: "button", className: "atc-lightbox-x", "aria-label": "Close", onClick: function () { setZoom(""); } }, "×")) : null,
@@ -1935,6 +2459,7 @@
     return cfg.ownAgent === false ? h(NoOwnAgent, null) : h(ChatPage, null);
   }
 
+  window.AtriumContextMeter = ContextMeter;
   setupPwa();
   REG.register("atrium-chat", ChatOrNotice);
 })();

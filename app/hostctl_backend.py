@@ -26,9 +26,12 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Literal
+
+from addon_updates import HERMES_IDS
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -154,7 +157,6 @@ _summary = {"t": 0.0, "n": 0}
 
 def update_count() -> int:
     """How many container groups have a newer image, for the Home list. Cached for a few minutes; 0 when there is no helper."""
-    import time
     if not _enabled():
         return 0
     if time.time() - _summary["t"] > 300:
@@ -250,7 +252,11 @@ def _optional(kind: str, noun: str) -> None:
         if warn and not body.force:
             raise HTTPException(status_code=409, detail="Busy: " + " ".join(warn))
         _summary["t"] = 0.0
-        return await _forward("/%s/update" % kind, {"id": body.id}, request)
+        started = time.time()
+        result = await _forward("/%s/update" % kind, {"id": body.id}, request)
+        if kind == "apps" and body.id in HERMES_IDS and result.get("ok") is not False:
+            request.app.state.addons.watch(body.id, started)
+        return result
 
     @router.post("/%s/rollback" % kind)
     async def rollback(body: Model, request: Request) -> dict:
@@ -260,6 +266,17 @@ def _optional(kind: str, noun: str) -> None:
             raise HTTPException(status_code=422, detail="Bad %s name." % noun)
         _summary["t"] = 0.0
         return await _forward("/%s/rollback" % kind, {"id": body.id}, request)
+
+
+@router.post("/apps/after-hermes")
+async def after_hermes(request: Request) -> dict:
+    """Owner, from the Server page: continue the add-on check after a successful Hermes update."""
+    if not _enabled():
+        raise HTTPException(404, "Server actions are not configured.")
+    if request.state.who["role"] != "owner":
+        raise HTTPException(403, "Only owners can do that.")
+    addons = request.app.state.addons
+    return {"started": addons.start(await addons.job())}
 
 
 _optional("models", "model")

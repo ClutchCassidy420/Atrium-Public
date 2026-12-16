@@ -1,4 +1,4 @@
-// Agentic coding: a reload reopens the session that was open and follows its turn if it is still working, so Stop and
+// Coding chats: Chat reopens the coding chat that was open after a reload, and the view follows its turn if it is still working, so Stop and
 // messages added mid-turn keep working. usage: node tests/code-reattach.test.js (needs jsdom)
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -13,14 +13,12 @@ async function page(active) {
   const load = file => w.eval(fs.readFileSync(path.join(__dirname, "../app/static", file), "utf8"));
   const seen = { streams: [], steers: [], stops: 0, sends: 0, runAsked: 0 };
   let status = "running";
-  w.localStorage.setItem("atrium.code.project", "demo");
-  w.localStorage.setItem("atrium.code.session.demo", SID);
   load("vendor/react.production.min.js");
   load("vendor/react-dom.production.min.js");
   const h = w.React.createElement;
   const root = w.ReactDOM.createRoot(w.document.querySelector("main"));
   w.__APP_UI__ = { h, config: () => ({}), kit: { Loading: () => null } };
-  w.__HERMES_PLUGINS__ = { register: (_, Page) => root.render(h(Page)) };
+  w.__HERMES_PLUGINS__ = { register() {} };
   w.__HERMES_PLUGIN_SDK__ = { hooks: w.React, fetchJSON: async (url, init) => {
     if (url === "/api/code/status") return { configured: true, up: true };
     if (url === "/api/code/projects") return { projects: [{ name: "demo" }], total: 1 };
@@ -37,9 +35,15 @@ async function page(active) {
   w.TextDecoder = TextDecoder;
   w.fetch = async url => { seen.streams.push(url); return new Response(new ReadableStream({ start() {} })); };
   load("pages/code/compose.js");
-  load("pages/sessionlist.js");
   load("pages/code/index.js");
-  const findButton = label => [...w.document.querySelectorAll("button")].find(b => b.textContent === label || b.textContent.startsWith(label));
+  let pick;
+  function Host() {
+    const [sid, setSid] = w.React.useState(SID);
+    pick = setSid;
+    return h(w.__APP_CODE_CHAT__, { project: "demo", session: sid, onSession: setSid });
+  }
+  root.render(h(Host));
+  const findButton = label => [...w.document.querySelectorAll("button")].find(b => b.textContent === label || b.textContent.startsWith(label) || b.getAttribute("aria-label") === label);
   return { w, root, seen, findButton };
 }
 
@@ -57,8 +61,7 @@ async function main() {
   try {
     await until(() => p.w.document.querySelector('[role="log"]') && p.w.document.querySelector('[role="log"]').textContent.includes("Build it"));
     await until(() => p.findButton("Stop"));
-    await until(() => p.w.document.querySelector(".cd-session.cd-on"));
-    assert.ok(p.w.document.querySelector(".cd-session.cd-on").textContent.startsWith("Saved chat"), "the session that was open is open again");
+
     await until(() => p.seen.streams.length);
     assert.equal(p.seen.streams[0], "/api/plugins/atrium-chat/stream/live-run");
     const box = p.w.document.querySelector("textarea");
@@ -82,7 +85,6 @@ async function main() {
   p = await page(false);
   try {
     await until(() => p.seen.runAsked === 1);
-    await until(() => p.w.document.querySelector(".cd-session.cd-on"));
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(p.findButton("Stop"), undefined);
     assert.equal(p.seen.streams.length, 0);

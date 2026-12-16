@@ -3,6 +3,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { JSDOM } = require("jsdom");
 
+const SID = "atrium-chat-codesession1";
+
 async function main() {
   const dom = new JSDOM("<main></main>", { url: "https://atrium.test/code", runScripts: "outside-only", pretendToBeVisual: true });
   const w = dom.window;
@@ -24,7 +26,7 @@ async function main() {
     const h = w.React.createElement;
     const root = w.ReactDOM.createRoot(w.document.querySelector("main"));
     w.__APP_UI__ = { h, config: () => ({}), kit: { Loading: () => null } };
-    w.__HERMES_PLUGINS__ = { register: (_, Page) => root.render(h(Page)) };
+    w.__HERMES_PLUGINS__ = { register() {} };     // Chat hosts the coding view; Host below plays its part
     w.__HERMES_PLUGIN_SDK__ = { hooks: w.React, fetchJSON: async (url, init) => {
       if (url === "/api/code/status") return { configured: true, up: true };
       if (url === "/api/code/projects") return { projects, total: 1 };
@@ -33,11 +35,11 @@ async function main() {
         else if (init.method === "DELETE") projects = [];
         return { projects: [...projects], total: 1 };
       }
-      if (url.startsWith("/api/code/sessions")) return { sessions: [{ id: "session", title: "Saved chat" }] };
+      if (url.startsWith("/api/code/sessions")) return { sessions: [{ id: SID, title: "Saved chat", project: "demo" }] };
       if (url.startsWith("/api/code/messages")) return { messages };
       if (url === "/api/code/send") {
         lastRequest = JSON.parse(init.body);
-        if (++sends === 1) return { run_id: "run", session_id: "session" };
+        if (++sends === 1) return { run_id: "run", session_id: SID };
         return new Promise(resolve => { delayedSend = resolve; });
       }
       if (url.endsWith("/runs/run/steer")) { steerRequest = JSON.parse(init.body); return { ok: true, accepted: true }; }
@@ -47,13 +49,20 @@ async function main() {
     w.atriumEvery = callback => { refresh = callback; return () => {}; };
     w.TextDecoder = TextDecoder;
     w.fetch = async () => new Response(new ReadableStream({ start(controller) { stream = controller; } }));
-    load("pages/code/compose.js");
     load("pages/sessionlist.js");
+    load("pages/code/compose.js");
     load("pages/code/index.js");
-    const findButton = label => [...w.document.querySelectorAll("button")].find(b => b.textContent.startsWith(label));
+    let pick;
+    function Host() {
+      const [sid, setSid] = w.React.useState("");
+      pick = setSid;
+      return h(w.__APP_CODE_CHAT__, { project: "demo", session: sid, onSession: setSid });
+    }
+    root.render(h(Host));
+    const findButton = label => [...w.document.querySelectorAll("button")].find(b => b.textContent.startsWith(label) || b.getAttribute("aria-label") === label);
     const log = () => w.document.querySelector('[role="log"]').textContent;
-    await until(() => findButton("Saved chat"));
-    findButton("Saved chat").click();
+    await until(() => pick && w.document.querySelector("textarea"));
+    pick(SID);                                         // picked from Chat's list
     await until(() => refresh);
     messages.push({ role: "assistant", id: "old", content: "Worker update" });
     refresh();
@@ -99,40 +108,20 @@ async function main() {
     type("A separate draft");
     findButton("CSV (Recommended)").click();
     await until(() => delayedSend);
-    assert.deepEqual(lastRequest, { project: "demo", message: "CSV", session_id: "session" });
+    assert.deepEqual(lastRequest, { project: "demo", message: "CSV", session_id: SID });
     assert.equal(box.value, "A separate draft");
     assert.equal(findButton("CSV (Recommended)"), undefined);
     type("Wait for acknowledgement");
     await until(() => box.placeholder.startsWith("Add to what"));
     box.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     assert.equal(sends, 2);
-    await until(() => log().includes("Sends when"));     // the run has no id yet, so it waits to go as the next message
-    findButton("New session").click();
-    delayedSend({ run_id: "old-run", session_id: "session" });
+    await until(() => w.document.querySelector(".hx-queue") && w.document.querySelector(".hx-queue").textContent.includes("Wait for acknowledgement"));   // the run has no id yet, so it waits in the queue to go as the next message
+    pick("");                                          // a new chat in the project, while the old send still waits
     await until(() => log().includes("What are we building"));
-    assert.equal(w.document.querySelector(".cd-session.cd-on"), null);
-    // projects are groups in the session list; each has a ⋯ menu to rename it or take it off the list
-    const head = () => w.document.querySelector(".asl-group-label").textContent;
-    const projectMenu = () => w.document.querySelector('button[aria-label^="Project actions"]');
-    const menuItem = label => [...w.document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent === label);
-    w.prompt = () => "Renamed project";
-    projectMenu().click();
-    await until(() => menuItem("Rename project"));
-    menuItem("Rename project").click();
-    await until(() => !menuItem("Rename project"));
-    await until(() => head() === "Renamed project  · 4 changed");
-    w.confirm = () => false;
-    projectMenu().click();
-    await until(() => menuItem("Remove from project list"));
-    menuItem("Remove from project list").click();
-    await until(() => !menuItem("Remove from project list"));
-    assert.equal(projects.length, 1);
-    w.confirm = () => true;
-    projectMenu().click();
-    await until(() => menuItem("Remove from project list"));
-    menuItem("Remove from project list").click();
-    await until(() => !w.document.querySelector(".asl-group-label"));
-    assert.ok(w.document.querySelector(".asl-empty").textContent.startsWith("No projects yet"));
+    delayedSend({ run_id: "old-run", session_id: SID });   // its late answer must not pull the view back
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.ok(log().includes("What are we building"), "the new chat stays open");
+    assert.equal(box.value, "", "the new chat starts empty");
     root.unmount();
     console.log("Coding chat updates in place for saved sessions and streamed replies.");
   } finally {

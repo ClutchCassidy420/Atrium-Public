@@ -8,6 +8,17 @@ and per-person data.
 Built for [Hermes Agent](https://github.com/NousResearch/hermes-agent) and meant to run on your own hardware: no subscription,
 no cloud account needed.
 
+**Market → Plugins → Installed** shows the full Hermes inventory, including inactive plugins marked off. Open a plugin and choose **Plugin settings**
+to edit the options it declares. Owners can also open these sections directly in Settings. Saved keys stay hidden.
+
+When the host helper supports Hermes in **Settings → Server → Apps**, a successful Hermes update also checks plugins
+and skills. Hermes’s automatic plugin update switch controls plugin installs. Skill updates are scanned first.
+Market shows the last check and flags updates that need review.
+
+**Market → Skills** lets you browse Hermes’s catalog, search other hubs and read a skill before installing it.
+Owners can review a scan before installing. **Installed** and **Settings → Skills** share the same list and editor.
+Locking a skill prevents the agent from changing it and keeps it available to use.
+
 ![Atrium home](docs/screenshots/home.png)
 
 | Chat | Memory graph |
@@ -39,11 +50,11 @@ Pages that need extra services are not part of the demo: the coding workspace (i
 ## What is in it
 
 - **Home**: the agent and the work on one screen: health, what needs you, today's focus, the radar of things to look at, the idea pipeline.
-- **Chat**: streaming answers with tool activity, past chats, pictures and documents, voice in and read-aloud, approvals in place.
+- **Chat**: one page for talking and coding. Streaming answers with tool activity, past chats, pictures and documents, voice in and read-aloud, approvals in place; projects and their coding chats in the same list.
 - **Workflows**: scheduled jobs in plain words, with run now, pause, resume, history and the last answer.
 - **Memory**: the agent's notes (an Obsidian-style vault) as a graph, with search.
 - **Kanban**: a board for the agent's work and your ideas.
-- **Agentic coding**: projects, sessions, tool blocks, restore points, files, diffs, a terminal and a shared browser (needs the sidecar in `code-sidecar/`).
+- **Coding chats** (inside Chat): projects, sessions, tool blocks, restore points, files, diffs, a terminal and a shared browser (needs the sidecar in `code-sidecar/`), plus the **Idea pipeline** page.
 - **Email, Files and Calendar** (optional): a mailbox over IMAP and SMTP (one for the install, or each person connects their own, up to five), with images blocked until you choose to show them; and Nextcloud files and calendar over WebDAV and CalDAV, with a reminder you can set on an event.
 - **Media** (optional): each person connects their own Jellyfin or Emby server and plays video and music in the page, with a continue-watching banner.
 - **Chat extras**: emoji reactions from people and from the agent, and a UI kit (tables, dialogs, toasts) that new pages share.
@@ -94,3 +105,35 @@ read files and take actions, so you run it, and decide what it may do, at your o
 Version 1.0.1 was briefly released under the AGPL-3.0; everything from 1.1.0 on is MIT again (see the [changelog](CHANGELOG.md)).
 Atrium is independent of, and not affiliated with or endorsed by, Nous Research. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for
 what it is built with.
+
+### Server checks
+
+Owners can run Hermes doctor and security audit from Settings > Server or view a bounded excerpt of recent agent logs. Credential-like lines are filtered. Treat remaining output as private.
+
+### Tool groups
+
+Owners can filter and switch Hermes toolsets in Settings > Tool groups. Each row shows its platform and any missing setup. Enabling a group may start provider installation.
+
+### Usage
+
+Settings > Usage shows owners server-wide sessions, calls and input and output tokens by model and day for the last 7, 30 or 90 days. No billing information is forwarded.
+
+### Memory controls
+
+Settings > Memory puts the built-in note and user profile switches, their character limits and automatic conversation compression above the memory graph. Changes apply server-wide.
+
+### Display mode and text size
+
+Settings > Appearance lets each browser use light, dark or automatic mode and four text sizes. Automatic follows the device. The saved account palette is retained for dark mode.
+
+### Archived chats
+
+Settings > Archived chats lists conversations you can access and lets you restore them. Owners can opt into server-wide auto-archiving after a chosen idle period. Pinned sessions are exempt. This leaves deletion and retention settings untouched.
+
+### Chat context meter
+
+The composer shows the last measured prompt and completion as a percentage of a matching configured model window. Hover for tokens. Unknown limits show just the count. Chats without a measurement omit the meter.
+
+### Chat display
+
+Settings > Appearance controls thinking sections supplied in replies, tool detail, folded diff blocks, reopening the last chat and local destination cards for paragraph links. Previews never fetch external content. Text size follows the device reading preference.

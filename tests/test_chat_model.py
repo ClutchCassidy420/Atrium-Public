@@ -1,4 +1,4 @@
-"""Per-person chat model: storage, routing into runs, and the Settings routes. Synthetic only (stub Hermes, no network)."""
+"""Per-person chat model: storage, routing into runs, and the picker routes. Synthetic only (stub Hermes, no network)."""
 import json
 import stat
 import sys
@@ -14,7 +14,7 @@ from conftest import PW, PW2, login
 from test_chat import P as CHAT
 
 H = {"origin": "https://app.test"}
-SETTINGS = "/api/plugins/atrium-settings"
+PICKER = "/api/plugins/atrium-mission/models"
 OPTIONS = {"providers": [
     {"slug": "anthropic", "name": "Anthropic", "authenticated": True, "models": ["claude-sonnet-x", "claude-haiku-x"]},
     {"slug": "openrouter", "name": "OpenRouter", "authenticated": True, "models": ["vendor/model-1"]},
@@ -56,6 +56,9 @@ class Stub:
 @pytest.fixture()
 def app(make, cfg, tmp_path, monkeypatch):
     cfg.data_dir = tmp_path / "data"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    import hostctl_backend
+    monkeypatch.setattr(hostctl_backend, "_enabled", lambda: False)
     stub = Stub()
     c = make(users=(("alice", "owner", PW), ("dana", "owner", PW), ("bob", "user", PW2)), hermes=stub, config=cfg)
     import chat_backend
@@ -104,6 +107,25 @@ def test_only_valid_selections_can_be_saved():
         chat_model.save("alice", {"engine": "cloud", "provider": "../x", "model": "m"})
 
 
+def test_backup_models_are_stored_in_order_and_the_chosen_one_is_never_a_backup():
+    chat_model.save("alice", {"engine": "local", "provider": "custom", "model": "qwen4",
+                              "backups": [{"provider": "ollama", "model": "ista-35b"}, {"provider": "custom", "model": "backup-2"}]})
+    sel = chat_model.selection("alice")
+    assert sel["backups"] == [{"provider": "ollama", "model": "ista-35b"}, {"provider": "custom", "model": "backup-2"}]
+    assert chat_model.backups("alice") == sel["backups"] and chat_model.backups("dana") == []
+    chat_model.save("alice", {"engine": "local", "provider": "custom", "model": "qwen4",
+                              "backups": [{"provider": "custom", "model": "qwen4"}, {"provider": "ollama", "model": "x"}]})
+    assert [b["model"] for b in chat_model.backups("alice")] == ["x"]                                       # the chosen model is dropped
+    with pytest.raises(ValueError):
+        chat_model.save("alice", {"engine": "local", "provider": "custom", "model": "qwen4",
+                                  "backups": [{"provider": "ollama", "model": "x"}] * 6})               # more than five is refused
+    file = chat_model.path("alice")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps({"engine": "local", "provider": "custom", "model": "qwen4",
+                               "backups": [{"provider": "ollama", "model": "x"}] * 6}), encoding="utf-8")
+    assert chat_model.selection("alice") == {}                                                            # a hand-edited list too long is ignored
+
+
 # ---------------------------------------------------------------- what goes into a run
 
 def test_the_run_gets_the_persons_model_locked_or_the_install_wide_engine_or_nothing():
@@ -135,38 +157,16 @@ def test_an_install_that_manages_local_models_can_supply_the_default_route():
     assert chat_model.override("alice")["model"] == "claude-sonnet-x"                                       # a cloud choice does not wait for a local switch
 
 
-# ---------------------------------------------------------------- the Settings routes
-
-def test_the_catalogue_lists_only_connected_cloud_providers(app):
-    app.as_("alice")
-    got = app.get(SETTINGS + "/models").json()
-    assert [p["id"] for p in got["cloud"]] == ["anthropic", "openrouter"]                                  # not unconnected, user-defined, local or empty
-    assert got["cloud"][0]["models"] == ["claude-sonnet-x", "claude-haiku-x"]
-
-
-def test_choosing_a_cloud_model_needs_an_owner_a_yes_and_a_real_model(app):
-    body = {"provider": "anthropic", "id": "claude-sonnet-x", "confirm": True}
-    app.as_("bob", PW2, "10.5.0.2")
-    assert app.get(SETTINGS + "/models").status_code == 403 and app.post(SETTINGS + "/models", json=body, headers=H).status_code == 403
-    app.as_("alice")
-    assert app.post(SETTINGS + "/models", json=body, headers={"origin": "https://evil.example"}).status_code == 403
-    assert app.post(SETTINGS + "/models", json={**body, "confirm": False}, headers=H).status_code == 400            # chat text leaves the machine: it needs a yes
-    assert app.post(SETTINGS + "/models", json={"provider": "", "id": "", "confirm": True}, headers=H).status_code == 400
-    for wrong in ({"provider": "unconnected", "id": "nope-1"}, {"provider": "ollama", "id": "llama-local"}, {"provider": "anthropic", "id": "not-a-model"},
-                  {"provider": "mine", "id": "m1"}):
-        assert app.post(SETTINGS + "/models", json={**wrong, "confirm": True}, headers=H).status_code == 409, wrong
-    assert chat_model.selection("alice") == {}                                                              # nothing was saved by a refusal
-    assert app.post(SETTINGS + "/models", json=body, headers=H).json() == {"ok": True}
-    assert app.get(SETTINGS + "/models").json()["engine"] == {"engine": "cloud", "provider": "anthropic", "model": "claude-sonnet-x"}
-
+# ---------------------------------------------------------------- the picker routes (settings_backend has no copy of its own)
 
 def test_the_default_can_be_restored_and_one_owners_choice_is_not_another_owners(app):
     app.as_("alice")
-    app.post(SETTINGS + "/models", json={"provider": "openrouter", "id": "vendor/model-1", "confirm": True}, headers=H)
+    r = app.post(PICKER, json={"kind": "cloud", "provider": "openrouter", "id": "vendor/model-1", "minutes": 0, "confirm": True}, headers=H)
+    assert r.status_code == 200 and chat_model.selection("alice")["model"] == "vendor/model-1"
     app.as_("dana", PW, "10.5.0.3")
-    assert app.get(SETTINGS + "/models").json()["engine"]["engine"] == "local"                              # dana sees the default, not alice's pick
+    assert app.get(PICKER).json()["current"]["kind"] == "local" and chat_model.override("dana") == {}      # dana sees the default, not alice's pick
     app.as_("alice")
-    assert app.post(SETTINGS + "/models/use-default", headers=H).json() == {"ok": True}
+    assert app.post(PICKER, json={"kind": "local", "id": ""}, headers=H).status_code == 200
     assert chat_model.selection("alice") == {"engine": "local"}
 
 
@@ -174,7 +174,7 @@ def test_the_default_can_be_restored_and_one_owners_choice_is_not_another_owners
 
 def test_chats_use_the_persons_model_and_other_people_are_untouched(app):
     app.as_("alice")
-    app.post(SETTINGS + "/models", json={"provider": "anthropic", "id": "claude-haiku-x", "confirm": True}, headers=H)
+    app.post(PICKER, json={"kind": "cloud", "provider": "anthropic", "id": "claude-haiku-x", "minutes": 0, "confirm": True}, headers=H)
     assert app.post(CHAT + "/send", json={"session_id": "atrium-chat-alicechat1", "message": "hello"}, headers=H).status_code == 200
     assert {k: app.sent[-1][k] for k in ("model", "provider", "require_model_lock")} == {"model": "claude-haiku-x", "provider": "anthropic", "require_model_lock": True}
     assert app.get(CHAT + "/engine").json() == {"engine": "claude", "label": "claude-haiku-x", "seconds_left": None}
@@ -186,7 +186,7 @@ def test_chats_use_the_persons_model_and_other_people_are_untouched(app):
 
 def test_the_home_ask_box_uses_the_persons_model_and_accepts_runs_hermes_accepted(app):
     app.as_("alice")
-    app.post(SETTINGS + "/models", json={"provider": "anthropic", "id": "claude-sonnet-x", "confirm": True}, headers=H)
+    app.post(PICKER, json={"kind": "cloud", "provider": "anthropic", "id": "claude-sonnet-x", "minutes": 0, "confirm": True}, headers=H)
     r = app.post("/api/ask", json={"message": "hello"}, headers=H)
     assert r.status_code == 200 and r.json()["run_id"] == "run_1"                                           # Hermes answers 202 for a started run
     assert app.stub.runs[-1]["model"] == "claude-sonnet-x" and app.stub.runs[-1]["require_model_lock"] is True and app.stub.runs[-1]["session_id"] == "ask-alice"
@@ -199,3 +199,40 @@ def test_a_damaged_selection_file_never_breaks_a_chat(app):
     f.write_text(json.dumps({"engine": "cloud"}), encoding="utf-8")
     assert app.post(CHAT + "/send", json={"session_id": "atrium-chat-alicechat2", "message": "hello"}, headers=H).status_code == 200
     assert "model" not in app.sent[-1]
+
+
+def test_backup_models_answer_when_the_chosen_model_refuses_the_run(app, monkeypatch):
+    import chat_backend
+    chat_model.save("alice", {"engine": "local", "provider": "custom", "model": "qwen4",
+                              "backups": [{"provider": "ollama", "model": "ista-35b"}, {"provider": "custom", "model": "backup-2"}]})
+    attempts = []
+
+    async def flaky_call(method, path, payload=None):
+        attempts.append(payload)
+        if len(attempts) == 1:
+            raise HTTPException(503, "The model is not answering.")
+        return 200, {"run_id": "run_99", "status": "started"}
+
+    monkeypatch.setattr(chat_backend, "_call", flaky_call)
+    app.as_("alice")
+    r = app.post(CHAT + "/send", json={"session_id": "atrium-chat-alicebak1", "message": "hello"}, headers=H)
+    assert r.status_code == 200
+    assert [p.get("model") for p in attempts] == ["qwen4", "ista-35b"]                                   # the backup takes over, in order
+    assert attempts[1]["require_model_lock"] is True and attempts[1]["provider"] == "ollama"
+
+
+def test_when_every_backup_model_also_refuses_the_original_error_stands(app, monkeypatch):
+    import chat_backend
+    chat_model.save("alice", {"engine": "local", "provider": "custom", "model": "qwen4",
+                              "backups": [{"provider": "ollama", "model": "ista-35b"}]})
+    attempts = []
+
+    async def always_fails(method, path, payload=None):
+        attempts.append(payload)
+        raise HTTPException(503, "The model is not answering.")
+
+    monkeypatch.setattr(chat_backend, "_call", always_fails)
+    app.as_("alice")
+    r = app.post(CHAT + "/send", json={"session_id": "atrium-chat-alicebak2", "message": "hello"}, headers=H)
+    assert r.status_code == 503
+    assert [p.get("model") for p in attempts] == ["qwen4", "ista-35b"]                                   # tried once each, then the error stands

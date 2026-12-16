@@ -9,6 +9,8 @@ What a selection looks like on disk (one small file per person, named by a hash 
   {"engine": "cloud", ..., "until": 1767225600.0}                           the same, for a while: after that time it no longer applies
   {"engine": "local"}                                                       the install's default model, even if the whole install is switched to cloud
   {"engine": "local", "provider": "ollama", "model": "llama3"}              one particular model on this machine (when the agent offers several)
+  {"engine": ..., "backups": [{"provider": "ollama", "model": "llama3"}, ...]}  up to five backup models; when the chosen model refuses a
+                                                                                   run, the next backup that answers takes it (chat_backend)
 
 An install that manages its own local models (for example by switching a model server) can set LOCAL_ROUTE to a function
 `route(personal: bool) -> dict` that returns the run fields for its default model; it may raise HTTPException (for example 503 while a switch is in progress).
@@ -39,16 +41,44 @@ def path(user: str) -> Path:
     return base / "chat-models" / (hashlib.sha256(str(user).lower().encode()).hexdigest() + ".json")
 
 
+def _backups(value) -> Optional[list]:
+    """The backup models of a selection: an ordered list of {"provider", "model"} pairs, or None if it is not one this code could have written."""
+    if not isinstance(value, list) or len(value) > 5:
+        return None
+    out, seen = [], set()
+    for entry in value:
+        if not isinstance(entry, dict):
+            return None
+        provider, model = entry.get("provider"), entry.get("model")
+        if not (isinstance(provider, str) and isinstance(model, str)
+                and NAME.fullmatch(provider) and NAME.fullmatch(model)):
+            return None
+        if (provider, model) not in seen:
+            seen.add((provider, model))
+            out.append({"provider": provider, "model": model})
+    return out
+
+
 def _valid(value) -> Optional[dict]:
     """A selection read from disk, or None if it is not one this code could have written (a damaged or hand-edited file is ignored, never trusted)."""
     if not isinstance(value, dict):
         return None
     provider, model = value.get("provider"), value.get("model")
     named = isinstance(provider, str) and isinstance(model, str) and bool(NAME.fullmatch(provider)) and bool(NAME.fullmatch(model))
+    backups = _backups(value["backups"]) if "backups" in value else []
+    if backups is None:
+        return None
     if value.get("engine") == "local":
         if provider is None and model is None:
-            return {"engine": "local"}
-        return {"engine": "local", "provider": provider, "model": model} if named else None
+            out = {"engine": "local"}
+        else:
+            if not named:
+                return None
+            out = {"engine": "local", "provider": provider, "model": model}
+        backups = [b for b in backups if (provider, model) != (b["provider"], b["model"])]
+        if backups:
+            out["backups"] = backups
+        return out
     if value.get("engine") == "cloud" and named:
         out = {"engine": "cloud", "provider": provider, "model": model}
         until = value.get("until")
@@ -56,6 +86,9 @@ def _valid(value) -> Optional[dict]:
             if isinstance(until, bool) or not isinstance(until, (int, float)) or until != until:
                 return None
             out["until"] = float(until)
+        backups = [b for b in backups if (provider, model) != (b["provider"], b["model"])]
+        if backups:
+            out["backups"] = backups
         return out
     return None
 
@@ -87,6 +120,12 @@ def save(user: str, value: dict) -> None:
         os.replace(tmp.name, file)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
+
+
+def backups(user: Optional[str]) -> list:
+    """The person's backup models, in order: the entries to try when their chosen model refuses a run. Empty when they have no choice."""
+    sel = selection(user)
+    return list(sel.get("backups") or []) if sel else []
 
 
 def override(user: Optional[str], legacy: Optional[dict] = None) -> dict:

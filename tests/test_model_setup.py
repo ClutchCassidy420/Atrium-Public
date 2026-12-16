@@ -40,3 +40,73 @@ def test_model_setup_limits_credentials_and_responses(make):
     runtime.dash_call.assert_awaited_with("POST", "/api/model/set",
         dict(body, scope="main", provider="custom", confirm_expensive_model=True),
         timeout=60, allow_redirects=False)
+
+
+def test_endpoint_test_lists_the_models_and_keeps_the_key_off_the_answer(make, monkeypatch):
+    import model_setup
+    client = make()
+    login(client)
+    fake = "not-a-real-key-42"   # a stand-in for a real key; never a real credential
+    calls = {}
+
+    class FakeClient:
+        def __init__(self, **kw):
+            calls["client_kw"] = kw
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, headers=None):
+            calls["url"], calls["headers"] = url, headers
+
+            class Resp:
+                status_code = 200
+
+                def json(self):
+                    return {"data": [{"id": "model-a"}, {"id": "model-b"}, {"id": ""}, "junk", {"nope": 1}]}
+
+            return Resp()
+
+    monkeypatch.setattr(model_setup.httpx, "AsyncClient", FakeClient)
+    r = client.post(PATH + "/test", json={"base_url": "https://models.example/v1", "api_key": fake})
+    assert r.json() == {"ok": True, "models": ["model-a", "model-b"]}                  # empty ids and junk rows dropped
+    assert calls["url"] == "https://models.example/v1/models"
+    assert calls["headers"] == {"Authorization": "Bearer " + fake}
+    assert fake not in r.text
+    client.post(PATH + "/test", json={"base_url": "https://models.example/v1/models", "api_key": ""})
+    assert calls["url"] == "https://models.example/v1/models"                          # a trailing /models is not doubled
+    assert calls["headers"] == {}                                                      # no key: no header
+
+
+def test_endpoint_test_reports_what_went_wrong_without_the_key(make, monkeypatch):
+    import model_setup
+    client = make()
+    login(client)
+    fake = "not-a-real-key-42"
+
+    def fake_client(**kw):
+        class FakeClient:
+            def __init__(self, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, headers=None):
+                raise OSError("connection refused")
+
+        return FakeClient()
+
+    monkeypatch.setattr(model_setup.httpx, "AsyncClient", fake_client)
+    r = client.post(PATH + "/test", json={"base_url": "https://models.example/v1", "api_key": fake})
+    assert r.json() == {"ok": False, "error": "The endpoint did not answer."}
+    assert fake not in r.text
+    assert client.post(PATH + "/test", json={"base_url": "http://models.example", "api_key": ""}).status_code == 400
+    assert client.post(PATH + "/test", json={"base_url": "", "api_key": ""}).status_code == 400
+    assert client.post(PATH + "/test", json=["not", "a", "form"]).status_code == 400

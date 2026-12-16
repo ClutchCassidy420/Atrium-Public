@@ -31,6 +31,7 @@ from passkeys import PasskeyError, Passkeys
 from chatmount import PREFIX as CHAT_PREFIX, mount_chat
 from code_backend import mount_code
 import chat_model
+import chat_reasoning
 import firstrun
 import themes as themesmod
 from site_settings import SiteSettings
@@ -74,6 +75,7 @@ def make_app(cfg: configmod.Config | None = None, hermes: Hermes | None = None, 
     overview = Overview(hermes, cfg.hermes_data_dir, cfg.deck_dir, cfg.systems)
     throttle = Throttle(cfg.max_fails, cfg.lock_minutes * 60)
     chat_model.configure(cfg.data_dir)
+    chat_reasoning.configure(cfg.data_dir)
     configured = {"mail": bool(cfg.mail_address and cfg.mail_token and cfg.mail_imap_host) or cfg.mail_user_accounts,
                   "nextcloud": bool(cfg.nextcloud_url)}
     all_pages = load_pages(HERE / "pages.json", cfg.instance_dir, cfg.pages_disabled, keep_disabled=True)
@@ -162,7 +164,7 @@ def make_app(cfg: configmod.Config | None = None, hermes: Hermes | None = None, 
                '<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark">'
                '<title>%s</title><link rel="stylesheet" href="/static/tokens.css"><link rel="stylesheet" href="/static/themes.css">'
                '<link rel="stylesheet" href="/static/app.css">'
-               '%s<link rel="stylesheet" href="/instance/theme.css"></head><body class="%s">%s</body></html>'
+               '%s<link rel="stylesheet" href="/instance/theme.css"><script src="/static/reading.js"></script></head><body class="%s">%s</body></html>'
                % (attr, html.escape(title), '<link rel="stylesheet" href="/static/shell.css">' if shell else "",
                   "vn" if shell else "", body))
         return HTMLResponse(doc, status_code=status)

@@ -2,7 +2,7 @@
  * Atrium Loom: Settings (dashboard tab plugin)
  *
  * One page for the things you would otherwise ask for: which events ping you and quiet hours, when each of the agent's jobs
- * runs, which devices get pings, how much cloud engine you used, and shortcuts to her soul and look. Plain IIFE, no build.
+ * runs, which devices get pings, which model answers your chats, and shortcuts to the persona and look. Plain IIFE, no build.
  */
 (function () {
   "use strict";
@@ -40,6 +40,7 @@
   };
   var useState = SDK.hooks.useState;
   var useEffect = SDK.hooks.useEffect;
+  var useRef = SDK.hooks.useRef;
   var fetchJSON = SDK.fetchJSON;
   var API = "/api/plugins/atrium-settings";
   var CHAT = "/api/plugins/atrium-chat";
@@ -58,7 +59,7 @@
   function fire(name) { try { window.dispatchEvent(new CustomEvent(name)); } catch (x) { /* old browser */ } }
 
   function Switch(props) {
-    return h("button", { type: "button", role: "switch", "aria-checked": props.on ? "true" : "false", disabled: props.disabled, className: "ats-switch" + (props.on ? " ats-on" : ""), onClick: function () { props.onChange(!props.on); } }, h("span", null));
+    return h("button", { type: "button", role: "switch", "aria-label": props.label, "aria-checked": props.on ? "true" : "false", disabled: props.disabled, className: "ats-switch" + (props.on ? " ats-on" : ""), onClick: function () { props.onChange(!props.on); } }, h("span", null));
   }
 
   /* ---------- notifications ---------- */
@@ -175,22 +176,265 @@
       msg ? h("div", { className: "ats-msg" }, msg) : null);
   }
 
-  /* ---------- cloud use ---------- */
+  /* ---------- the agent's own settings (app/agent_config.py; Hermes's config is the only copy) ---------- */
 
-  function fmtK(n) { return n >= 1000 ? (n / 1000).toFixed(1) + "K" : String(n || 0); }
+  var EFFORT_LABELS = { "": "Model default", none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high" };
+  var MODE_LABELS = { manual: "Manual: ask every time", smart: "Smart: ask only for risky commands", off: "Off: never ask" };
+  function cap(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
 
-  function Cloud() {
-    var e_ = useState(null), eng = e_[0], setEng = e_[1];
+  function useAgentConfig() {
+    var d_ = useState(null), data = d_[0], setData = d_[1];
+    var m_ = useState(""), msg = m_[0], setMsg = m_[1];
+    var b_ = useState(false), busy = b_[0], setBusy = b_[1];
+    useEffect(function () { fetchJSON(API + "/agent-config").then(setData).catch(function (e) { setMsg(errText(e)); }); }, []);
+    function save(patch) {
+      setBusy(true); setMsg("");
+      return post(API + "/agent-config", patch).then(function (r) { setData(r); setMsg("Saved."); fire("atrium:agent-config"); })
+        .catch(function (e) { setMsg(errText(e)); }).then(function () { setBusy(false); });
+    }
+    return { data: data, msg: msg, busy: busy, save: save, fail: setMsg };
+  }
+
+  function SetRow(props) {      // one flat row: name and note at the left, the control at the right
+    return h("div", { className: "ats-set" },
+      h("div", { className: "ats-set-text" }, h("div", { className: "ats-set-t" }, props.title), props.note ? h("div", { className: "ats-note" }, props.note) : null),
+      h("div", { className: "ats-set-ctl" }, props.children));
+  }
+
+  function Choice(props) {
+    return h("select", { className: "ats-input", "aria-label": props.label, value: props.value, disabled: props.disabled, onChange: function (e) { props.onChange(e.target.value); } },
+      props.options.map(function (o) { return h("option", { key: o, value: o }, props.labels ? props.labels(o) : o); }));
+  }
+
+  function NumberBox(props) {   // saves on Enter or when the field loses focus; an empty box means "no limit" where allowed
+    var v_ = useState(props.value == null ? "" : String(props.value)), val = v_[0], setVal = v_[1];
+    useEffect(function () { setVal(props.value == null ? "" : String(props.value)); }, [props.value]);
+    function commit() {
+      var t = val.trim();
+      if (t === (props.value == null ? "" : String(props.value))) return;
+      if (t === "" && props.empty) return props.onChange(null);
+      var n = Number(t);
+      if (!/^\d+$/.test(t) || n < props.min || n > props.max) { setVal(props.value == null ? "" : String(props.value)); return props.onError("Enter a whole number from " + props.min + " to " + props.max + "."); }
+      props.onChange(n);
+    }
+    return h("input", { type: "text", inputMode: "numeric", className: "ats-input ats-num", "aria-label": props.label, placeholder: props.empty || "", value: val, disabled: props.disabled,
+      onChange: function (e) { setVal(e.target.value); }, onBlur: commit, onKeyDown: function (e) { if (e.key === "Enter") commit(); } });
+  }
+
+  function Usage() {
+    var [days, setDays] = useState("30"), [data, setData] = useState(null), [error, setError] = useState("");
     useEffect(function () {
-      fetchJSON("/api/plugins/atrium-mission/engine").then(setEng).catch(function () { /* optional */ });
-    }, []);
-    var cloud = eng && eng.engine === "claude";
+      var live = true;
+      setError(""); setData(null);
+      fetchJSON(API + "/usage?days=" + days).then(function (r) { if (live) setData(r); })
+        .catch(function (e) { if (live) setError(errText(e)); });
+      return function () { live = false; };
+    }, [days]);
+    function table(label, rows) {
+      var cols = ["sessions", "api_calls", "input_tokens", "output_tokens"];
+      return h("div", { className: "ats-card" }, h("div", { className: "ats-set-sec" }, "By " + label.toLowerCase()),
+        !rows.length ? "No usage recorded." : h("div", { style: { overflowX: "auto" } },
+          h("table", { "aria-label": "By " + label, style: { width: "100%", fontVariantNumeric: "tabular-nums", textAlign: "right" } },
+            h("thead", null, h("tr", null, [label, "Sessions", "Calls", "Input tokens", "Output tokens"].map(function (name, i) {
+              return h("th", { key: name, scope: "col", style: { textAlign: i ? "right" : "left", padding: "6px" } }, name);
+            }))),
+            h("tbody", null, rows.map(function (row, i) {
+              return h("tr", { key: i }, h("th", { scope: "row", style: { textAlign: "left", padding: "6px" } }, row.label),
+                cols.map(function (k) { return h("td", { key: k, style: { padding: "6px" } }, row[k].toLocaleString()); }));
+            })))));
+    }
     return h("div", { className: "ats-card" },
-      h("div", { className: "ats-h" }, "Cloud use"),
-      h("div", { className: "ats-row" }, h("div", { className: "ats-row-text" }, h("div", { className: "ats-row-t" }, "Engine for chats from the app"),
-        h("div", { className: "ats-note" }, !eng ? "Loading…" : cloud ? "Claude in the cloud (" + (eng.seconds_left == null ? "until switched back" : Math.max(1, Math.round(eng.seconds_left / 60)) + " min left") + ")" : "Local: your own GPUs. Nothing leaves the server.")),
-        h("button", { type: "button", className: "ats-btn", onClick: function () { window.location.hash = "persona"; } }, "Change in Persona")),
-      h("div", { className: "ats-note" }, "Costs are billed by Anthropic; see your Anthropic console for the real numbers."));
+      h(SetRow, { title: "Period" }, h(Choice, { label: "Period", options: ["7", "30", "90"], value: days,
+        labels: function (n) { return "Last " + n + " days"; }, onChange: setDays })),
+      error ? h("div", { role: "alert", className: "ats-err" }, error) : !data ? "Loading…" : null,
+      data && table("Model", data.by_model), data && table("Day", data.daily.slice().sort(function (a, b) { return b.label.localeCompare(a.label); })));
+  }
+
+  function Toolsets() {
+    var [rows, setRows] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
+    var [note, setNote] = useState(""), [query, setQuery] = useState("");
+    function load(change) {
+      setBusy(true); setError(""); setNote("");
+      var path = API + "/toolsets";
+      (change ? post(path, change) : fetchJSON(path)).then(function (data) {
+        setRows(data.groups);
+        if (change) setNote(data.setup ? "Saved. Hermes started setup." : "Saved.");
+      }).catch(function (e) { setError(errText(e)); }).finally(function () { setBusy(false); });
+    }
+    useEffect(function () { load(); }, []);
+    var filtered = (rows || []).filter(function (g) {
+      return [g.name, g.label, g.description].join(" ").toLowerCase().includes(query.trim().toLowerCase());
+    });
+    return h("div", { className: "ats-card" },
+      h("div", { className: "ats-note" }, "Turning on a group may start setup or install required software. Start a new chat after making changes."),
+      h("input", { className: "ats-input", type: "search", placeholder: "Filter tool groups", "aria-label": "Filter tool groups",
+        value: query, onChange: function (e) { setQuery(e.target.value); } }),
+      error && h("div", { className: "ats-err", role: "alert" }, error, " ",
+        h("button", { type: "button", onClick: function () { load(); } }, "Reload")),
+      h("div", { className: "ats-note", role: "status" }, busy ? (rows ? "Saving…" : "Loading…") : note),
+      rows && !filtered.length && h("div", { className: "ats-note" }, "No matching tool groups."),
+      filtered.map(function (g) {
+        var title = g.label || g.name;
+        return h("div", { key: g.name, className: "ats-row" },
+          h("div", { className: "ats-row-text" }, h("div", { className: "ats-row-t" }, title),
+            h("div", { className: "ats-note" }, [g.platform_label, g.description, g.configured === false && "Setup required"].filter(Boolean).join(" · "))),
+          h(Switch, { label: title, on: g.enabled, disabled: busy || !!error,
+            onChange: function (enabled) { load({ name: g.name, enabled: enabled }); } }));
+      }));
+  }
+
+  function Archive() {
+    var c = useAgentConfig(), v = c.data && c.data.values;
+    return h("div", null,
+      h("div", { className: "ats-card ats-sets" },
+        v && h(SetRow, { title: "Auto-archive chats", note: "Hermes hides idle chats across the server during cleanup. Pinned chats stay visible. Nothing is deleted." },
+          h(Switch, { label: "Auto-archive chats", on: v.auto_archive, disabled: c.busy, onChange: function (x) { c.save({ auto_archive: x }); } })),
+        v && h(SetRow, { title: "Days without activity", note: "Set this before turning on auto-archive." },
+          h(NumberBox, { label: "Days without activity", value: v.auto_archive_days, min: 1, max: 3650,
+            disabled: c.busy, onError: c.fail, onChange: function (x) { c.save({ auto_archive_days: x }); } })),
+        h("div", { role: "status", className: "ats-note" }, c.msg || (!v ? "Loading…" : ""))),
+      h(ArchivedList));
+  }
+
+  function ArchivedList() {
+    var [data, setData] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
+    function load(offset) {
+      setBusy(true); setError("");
+      return fetchJSON("/api/sessions?archived=only&limit=25&offset=" + offset).then(function (result) {
+        if (offset && !result.sessions.length) return load(offset - 25);
+        setData({ rows: result.sessions, offset: offset, total: result.total });
+      }).catch(function (e) { setError(errText(e)); }).finally(function () { setBusy(false); });
+    }
+    useEffect(function () { load(0); }, []);
+    function restore(id) {
+      var url = "/api/sessions/" + encodeURIComponent(id);
+      setBusy(true); setError("");
+      fetchJSON(url).then(function (result) {
+        var chat = result.session || result;
+        var body = { archived: false, request_id: "restore-" + Date.now() + "-" + Math.random().toString(36).slice(2),
+          expected_revision: chat.runtime_revision, expected_generation: chat.runtime_generation };
+        return fetchJSON(url, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      }).then(function () { return load(data.offset); }).catch(function (e) { setError(errText(e)); setBusy(false); });
+    }
+    function button(title, action) {
+      return h("button", { type: "button", className: "ats-btn", disabled: busy, onClick: action }, title);
+    }
+    return h("div", { className: "ats-card" },
+      error && h("div", { role: "alert", className: "ats-err" }, error, button("Reload", function () { load(0); })),
+      busy && h("div", { role: "status" }, "Loading…"),
+      data && !data.rows.length && "No archived chats.",
+      data && data.rows.map(function (chat) {
+        return h(SetRow, { key: chat.id, title: chat.title || "Untitled chat", note: chat.preview && chat.preview.slice(0, 100) },
+          button("Restore", function () { restore(chat.id); }));
+      }),
+      data && data.offset > 0 && button("Previous", function () { load(data.offset - 25); }),
+      data && data.offset + 25 < data.total && button("Next", function () { load(data.offset + 25); }));
+  }
+
+  function MemoryControls() {
+    var c = useAgentConfig();
+    if (!c.data) return h("div", { className: "ats-note" }, c.msg || "Loading…");
+    function row(key, title, note, numeric) {
+      var props = { label: title, disabled: c.busy, onChange: function (value) { c.save({ [key]: value }); } };
+      return h(SetRow, { title: title, note: note }, numeric
+        ? h(NumberBox, Object.assign(props, { value: c.data.values[key], min: 1, max: 1000000, onError: c.fail }))
+        : h(Switch, Object.assign(props, { on: c.data.values[key] })));
+    }
+    return h("div", { className: "ats-card ats-sets" },
+      h("div", { className: "ats-set-sec" }, "Built-in memory"),
+      row("memory_enabled", "Agent memory", "Keep notes across chats."),
+      row("memory_char_limit", "Memory characters", "Space for agent notes.", true),
+      row("user_profile_enabled", "User profile", "Remember preferences across chats."),
+      row("user_char_limit", "Profile characters", "Space for preferences.", true),
+      row("auto_compression", "Automatic compression", "Summarize older messages as the context fills up."),
+      h("div", { className: "ats-note", role: "status" }, c.msg || "These settings apply across the server."));
+  }
+
+  function AgentSettings() {
+    var c = useAgentConfig(), d = c.data;
+    if (!d) return h("div", { className: "ats-card" }, h("div", { className: "ats-note" }, c.msg || "Loading…"));
+    var v = d.values, o = d.options;
+    var people = o.personality.indexOf(v.personality) < 0 && v.personality ? o.personality.concat([v.personality]) : o.personality;
+    return h("div", { className: "ats-card ats-sets" },
+      h("div", { className: "ats-set-sec" }, "Thinking"),
+      h(SetRow, { title: "Reasoning effort", note: "How hard the agent thinks before it answers. Each chat can still pick its own level from the message bar; \"Default\" there means this." },
+        h(Choice, { label: "Reasoning effort", value: v.reasoning_effort, options: o.reasoning_effort, labels: function (x) { return EFFORT_LABELS[x] || x; }, disabled: c.busy, onChange: function (x) { c.save({ reasoning_effort: x }); } })),
+      h(SetRow, { title: "Show reasoning", note: "Show the agent's thinking above its replies where the model shares it." },
+        h(Switch, { on: v.show_reasoning, disabled: c.busy, onChange: function (x) { c.save({ show_reasoning: x }); } })),
+      h(SetRow, { title: "Max agent steps", note: "How many tool steps one request may take before the agent stops. Leave it empty for no limit." },
+        h(NumberBox, { label: "Max agent steps", value: v.max_turns, min: 1, max: 10000, empty: "No limit", disabled: c.busy, onError: c.fail, onChange: function (x) { c.save({ max_turns: x }); } })),
+      h("div", { className: "ats-set-sec" }, "Style"),
+      h(SetRow, { title: "Personality", note: "A tone on top of the persona. None keeps the persona's own voice." },
+        h(Choice, { label: "Personality", value: v.personality, options: [""].concat(people), labels: function (x) { return x ? cap(x) : "None"; }, disabled: c.busy, onChange: function (x) { c.save({ personality: x }); } })),
+      h(SetRow, { title: "Time zone", note: "The agent's clock for dates, reminders and scheduled jobs." },
+        h(Choice, { label: "Time zone", value: v.timezone, options: [""].concat(o.timezone), labels: function (x) { return x || "The server's time zone"; }, disabled: c.busy, onChange: function (x) { c.save({ timezone: x }); } })),
+      c.msg ? h("div", { className: /^Saved/.test(c.msg) ? "ats-msg" : "ats-err", role: "status" }, c.msg) : null);
+  }
+
+  function Diagnostics() {
+    var [busy, setBusy] = useState(false), [output, setOutput] = useState(""), [status, setStatus] = useState("");
+    var timer = useRef(null);
+    useEffect(function () { return function () { clearTimeout(timer.current); timer.current = -1; }; }, []);
+    function run(action) {
+      var path = API + "/diagnostics/" + action, attempts = 0;
+      setBusy(true); setOutput(""); setStatus(action === "logs" ? "Loading…" : "Starting…");
+      function fail(e) { setBusy(false); setStatus(errText(e)); }
+      function read() {
+        if (timer.current === -1) return;
+        fetchJSON(path).then(function (data) {
+          if (timer.current === -1) return;
+          setOutput(data.lines.join("\n") || "No output yet.");
+          if (data.running && ++attempts < 120) {
+            setStatus("Running…"); timer.current = setTimeout(read, 1500); return;
+          }
+          setBusy(false);
+          setStatus(action === "logs" ? "Recent agent logs" : data.running ? "Still running. Check back later." :
+            data.exit_code === 0 ? "Check completed." : data.exit_code == null ? "No exit status." : "Review output (exit " + data.exit_code + ").");
+        }).catch(fail);
+      }
+      if (action === "logs") read(); else post(path, {}).then(read).catch(fail);
+    }
+    return h("div", { className: "ats-card" },
+      h("div", { className: "ats-set-sec" }, "Hermes system checks"),
+      h("div", { className: "ats-note" }, "Output may include private details. Review it before sharing."),
+      h("div", { style: { display: "flex", flexWrap: "wrap", gap: "8px" } },
+        [["doctor", "Run doctor"], ["security-audit", "Security audit"], ["logs", "Recent logs"]].map(function (pair) {
+          return h("button", { key: pair[0], className: "ats-btn", type: "button", disabled: busy,
+            onClick: function () { run(pair[0]); } }, pair[1]);
+        })),
+      h("div", { role: "status" }, status),
+      output && h("pre", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "22rem", overflow: "auto" } }, output));
+  }
+
+  function SafetySettings() {
+    var c = useAgentConfig(), d = c.data;
+    var a_ = useState(null), allow = a_[0], setAllow = a_[1];
+    var e_ = useState(""), err = e_[0], setErr = e_[1];
+    useEffect(function () { if (d) setAllow(d.values.command_allowlist.join("\n")); }, [d]);
+    if (!d) return h("div", { className: "ats-card" }, h("div", { className: "ats-note" }, c.msg || "Loading…"));
+    var v = d.values;
+    var list = (allow || "").split("\n").map(function (x) { return x.trim(); }).filter(Boolean);
+    var changed = list.join("\n") !== v.command_allowlist.join("\n");
+    return h("div", { className: "ats-card ats-sets" },
+      h("div", { className: "ats-set-sec" }, "Approvals"),
+      h(SetRow, { title: "When to ask first", note: "Before a risky command runs, the agent can stop and ask you in Chat. The same switch is in the Chat message bar." },
+        h(Choice, { label: "When to ask first", value: v.approval_mode, options: d.options.approval_mode, labels: function (x) { return MODE_LABELS[x] || x; }, disabled: c.busy, onChange: function (x) { c.save({ approval_mode: x }); } })),
+      v.approval_mode === "off" ? h("div", { className: "ats-warn", role: "note" }, "Off lets the agent run any command without asking, including ones that delete files. Use it only on a machine you can rebuild.") : null,
+      h(SetRow, { title: "How long to wait", note: "Seconds to wait for your answer before the command is refused." },
+        h(NumberBox, { label: "Approval wait in seconds", value: v.approval_timeout, min: 30, max: 3600, disabled: c.busy, onError: setErr, onChange: function (x) { setErr(""); c.save({ approval_timeout: x }); } })),
+      h("div", { className: "ats-set ats-set-col" },
+        h("div", { className: "ats-set-text" }, h("div", { className: "ats-set-t" }, "Always allowed"),
+          h("div", { className: "ats-note" }, "Commands that never need your yes, one per line.")),
+        h("textarea", { className: "ats-input ats-area", "aria-label": "Always allowed commands", rows: Math.min(8, Math.max(3, list.length + 1)), value: allow || "", disabled: c.busy, onChange: function (e) { setAllow(e.target.value); } }),
+        h("div", { className: "ats-actions" }, h("button", { type: "button", className: "ats-btn", disabled: c.busy || !changed, onClick: function () { c.save({ command_allowlist: list }); } }, "Save list"))),
+      h("div", { className: "ats-set-sec" }, "Protection"),
+      h(SetRow, { title: "Hide secrets", note: "Keys and passwords are blanked out of tool output before the model sees them." },
+        h(Switch, { on: v.redact_secrets, disabled: c.busy, onChange: function (x) { c.save({ redact_secrets: x }); } })),
+      h(SetRow, { title: "File checkpoints", note: "Keep a snapshot before the agent changes files, so a change can be rolled back." },
+        h(Switch, { on: v.checkpoints, disabled: c.busy, onChange: function (x) { c.save({ checkpoints: x }); } })),
+      v.checkpoints ? h(SetRow, { title: "Snapshots to keep", note: "Older ones are removed first." },
+        h(NumberBox, { label: "Snapshots to keep", value: v.checkpoint_limit, min: 1, max: 500, disabled: c.busy, onError: setErr, onChange: function (x) { setErr(""); c.save({ checkpoint_limit: x }); } })) : null,
+      err ? h("div", { className: "ats-err", role: "status" }, err) : c.msg ? h("div", { className: /^Saved/.test(c.msg) ? "ats-msg" : "ats-err", role: "status" }, c.msg) : null);
   }
 
   /* ---------- voice ---------- */
@@ -213,7 +457,9 @@
     return h("div", { className: "ats-card" },
       h("div", { className: "ats-h" }, "Your agent's name"),
       h("div", { className: "ats-note" }, "What you call your agent. It appears on every page, in notifications. Letters, numbers, spaces, dots, apostrophes and hyphens; up to 40 characters."),
-      !data ? h(window.__APP_UI__.kit.Loading, { label: "Loading…" }) : h("div", { className: "ats-inline" },
+      !data ? h(window.__APP_UI__.kit.Loading, { label: "Loading…" }) : data.site ? h("div", { className: "ats-inline" },
+        h("span", { className: "ats-row-t" }, data.name),
+        (window.__APP_CONFIG__ || {}).role === "owner" ? h("a", { className: "ats-btn", href: "#site" }, "Change in Site") : h("span", { className: "ats-note" }, "An owner sets it in Settings > Site.")) : h("div", { className: "ats-inline" },
         h("input", { type: "text", className: "ats-input", value: val, maxLength: 40, onChange: function (e) { setVal(e.target.value); } }),
         h("button", { type: "button", className: "ats-btn", disabled: !val.trim() || val.trim() === data.name, onClick: save }, "Save")),
       msg ? h("div", { className: "ats-msg" }, msg) : null);
@@ -238,8 +484,8 @@
         .then(function () { setBusy(false); });
     }
     return h("div", { className: "ats-card" },
-      h("div", { className: "ats-h" }, "Her voice"),
-      h("div", { className: "ats-note" }, "Used when {{agent}} reads her replies aloud in Chat. The voice runs on your own server."),
+      h("div", { className: "ats-h" }, "Voice"),
+      h("div", { className: "ats-note" }, "Used when {{agent}}\u2019s replies are read aloud in Chat. The voice runs on your own server."),
       !data ? h(window.__APP_UI__.kit.Loading, { label: "Loading…" }) : h("div", { className: "ats-inline" },
         h("select", { className: "ats-input", value: data.voice, onChange: function (e) { choose(e.target.value); } }, data.choices.map(function (c) { return h("option", { key: c.id, value: c.id }, c.label); })),
         h("button", { type: "button", className: "ats-btn", disabled: busy, onClick: preview }, busy ? "Playing…" : "▶ Preview")),
@@ -335,13 +581,52 @@
     return h("div", { className: "ats-card" },
       h("div", { className: "ats-h" }, "Shortcuts"),
       h("div", { className: "ats-actions ats-wrap" },
-        h("a", { className: "ats-btn", href: "#persona", title: "Her persona text and the engine switch" }, "✦ Persona"),
-        h("a", { className: "ats-btn", href: "#avatar", title: "How she looks" }, "◐ Avatar"),
+        h("a", { className: "ats-btn", href: "#persona", title: "The persona text and the engine switch" }, "✦ Persona"),
+        h("a", { className: "ats-btn", href: "#avatar", title: "How the agent looks" }, "◐ Avatar"),
         h("a", { className: "ats-btn", href: "/agent-chat?approvals=1" }, "✉ Approvals"),
         h("a", { className: "ats-btn", href: "/agent-workflows" }, "Workflows")));
   }
 
   /* ---------- appearance: the color theme (saved per person, applied at once) ---------- */
+
+  function ChatDisplay() {
+    var [, refresh] = useState(0), [error, setError] = useState("");
+    function option(key, label, note, defaultOn) {
+      var on = defaultOn;
+      try { var saved = localStorage.getItem("atc." + key); if (saved !== null) on = saved === "1"; } catch (e) {}
+      return h(SetRow, { title: label, note: note }, h(Switch, { label: label, on: on, onChange: function (value) {
+        try { localStorage.setItem("atc." + key, value ? "1" : "0"); setError(""); refresh(function (n) { return n + 1; }); }
+        catch (e) { setError("Allow browser storage to save chat preferences."); }
+      } }));
+    }
+    return h("div", { className: "ats-card ats-sets" },
+      h("div", { className: "ats-set-sec" }, "Chat display on this device"),
+      option("collapse", "Collapse thinking", "Fold thinking sections included in replies.", true),
+      option("detail", "Detailed tool calls", "Show available tool arguments and previews.", false),
+      option("diff", "Hide diffs", "Fold diff and patch blocks in replies. Click to reveal.", false),
+      option("resume", "Reopen last chat", "Return to the previous conversation when you open Chat.", true),
+      option("links", "Link previews", "Show destination cards without contacting external sites.", false),
+      error && h("div", { role: "alert" }, error));
+  }
+
+  function Reading() {
+    var prefs = window.AtriumReading;
+    var [error, setError] = useState(""), [, redraw] = useState(0);
+    if (!prefs) return null;
+    function choice(key, title, fallback, labels) {
+      return h(SetRow, { title: title },
+        h(Choice, { label: title, value: prefs.get(key, fallback), options: Object.keys(labels),
+          labels: function (id) { return labels[id]; }, onChange: function (value) {
+            try { prefs.save(key, value); redraw(function (n) { return n + 1; }); setError(""); }
+            catch (e) { setError("Allow browser storage to save display preferences."); }
+          } }));
+    }
+    return h("div", { className: "ats-card ats-sets" },
+      h("div", { className: "ats-set-sec" }, "On this device"),
+      choice("mode", "Mode", "dark", { auto: "Automatic", light: "Light", dark: "Dark" }),
+      choice("size", "Text size", "100", { 90: "Small", 100: "Default", 110: "Large", 125: "Extra large" }),
+      h("div", { className: "ats-note" }, error || "Automatic follows your device. Your color theme applies in dark mode."));
+  }
 
   function Appearance() {
     var t_ = useState(null), data = t_[0], setData = t_[1];
@@ -409,6 +694,34 @@
                   required: field.required, maxLength: 8192, disabled: props.disabled, className: "ats-input" }));
             }),
             h("button", { type: "submit", className: "ats-btn", disabled: props.disabled }, "Connect")));
+  }
+
+  /* Add a connection by its address. Hermes no longer ships an MCP catalog, so this is the way in (as in Hermes's own apps). */
+  function AddConnection(props) {
+    var a_ = useState("none"), auth = a_[0], setAuth = a_[1];
+    function submit(event) {
+      event.preventDefault();
+      var form = event.currentTarget;
+      var body = { name: form.elements.name.value.trim(), url: form.elements.url.value.trim(), auth: auth };
+      if (auth === "key") body.key = form.elements.key.value;
+      props.add(body).then(function (ok) { if (ok) { form.reset(); setAuth("none"); } });
+    }
+    return h("form", { className: "ats-card ats-add-connection", onSubmit: submit, "aria-label": "Add a connection" },
+      h("h3", { className: "ats-h" }, "Add a connection"),
+      h("p", { className: "ats-note" }, "Connect a remote MCP server by its https address. Servers that run a program on this machine are set up in Hermes itself."),
+      h("label", { className: "ats-connection-field" }, "Name",
+        h("input", { name: "name", className: "ats-input", required: true, maxLength: 128, pattern: "[A-Za-z0-9_-]+", placeholder: "for example github", autoComplete: "off", disabled: props.disabled })),
+      h("label", { className: "ats-connection-field" }, "Server address",
+        h("input", { name: "url", type: "url", className: "ats-input", required: true, maxLength: 2048, placeholder: "https://example.com/mcp", autoComplete: "off", disabled: props.disabled })),
+      h("label", { className: "ats-connection-field" }, "Sign-in",
+        h("select", { name: "auth", className: "ats-input", value: auth, disabled: props.disabled, onChange: function (e) { setAuth(e.target.value); } },
+          h("option", { value: "none" }, "None"),
+          h("option", { value: "key" }, "Access key"),
+          h("option", { value: "oauth" }, "Sign in on the provider's page"))),
+      auth === "key" && h("label", { className: "ats-connection-field" }, "Access key",
+        h("input", { name: "key", type: "password", className: "ats-input", required: true, maxLength: 8192, autoComplete: "off", disabled: props.disabled })),
+      auth === "oauth" && h("p", { className: "ats-note" }, "After adding, the provider's sign-in page opens in a new tab. Atrium never sees your password or token."),
+      h("button", { type: "submit", className: "ats-btn", disabled: props.disabled }, "Add connection"));
   }
 
   function Connections() {
@@ -479,10 +792,24 @@
       setResult(null);
       setFlow({ name: name, status: "starting" });
       fetchJSON(base + "/" + encodeURIComponent(name) + "/oauth/start", { method: "POST" }).then(function (data) {
-        setFlow(Object.assign({ name: name }, data));
-        if (data.authorization_url) { try { window.open(data.authorization_url, "_blank", "noopener,noreferrer"); } catch (x) { /* the link below still works */ } }
+        showFlow(name, data);
         refresh();
       }, function (error) { setFlow({ name: name, status: "error", error: errText(error) }); });
+    }
+    function showFlow(name, data) {
+      setFlow(Object.assign({ name: name }, data));
+      if (data.authorization_url) { try { window.open(data.authorization_url, "_blank", "noopener,noreferrer"); } catch (x) { /* the link below still works */ } }
+    }
+    function add(body) {
+      setMessage("");
+      setResult(null);
+      setBusy(true);
+      return fetchJSON(base + "/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(function (data) {
+        if (data.flow) showFlow(body.name, data.flow);
+        else setMessage(body.name + " added. Test it, then start a fresh chat to use its tools.");
+        refresh();
+        return true;
+      }, function (error) { setMessage(errText(error)); return false; }).finally(function () { setBusy(false); });
     }
     function cancelSignIn() {
       var id = flow && flow.flow_id;
@@ -523,11 +850,15 @@
                 return h("div", { key: server.name, className: "ats-row ats-connection" },
                   h("h4", { className: "ats-row-t" }, server.name),
                   h("p", { className: "ats-note" }, (server.enabled ? "Enabled" : "Disabled") +
-                    (server.managed ? " · Managed by a Hermes plugin" : "")),
+                    (server.host ? " · " + server.host : "") +
+                    (server.managed ? " · Managed by " + (server.plugin ? "the " + server.plugin + " plugin" : "a Hermes plugin") : "")),
                   h("div", { className: "ats-actions ats-wrap" },
                     h("button", { type: "button", className: "ats-btn", disabled: busy, onClick: function () {
                       run(server.name, "/test", "POST");
                     } }, "Test"),
+                    server.oauth && !server.managed && h("button", { type: "button", className: "ats-btn", disabled: busy || !!flow, onClick: function () {
+                      signIn(server.name);
+                    } }, "Sign in again"),
                     !server.managed && h("button", { type: "button", className: "ats-btn", disabled: busy, onClick: function () {
                       run(server.name, "/enabled", "PUT", { enabled: !server.enabled },
                         server.name + (server.enabled ? " disabled." : " enabled."));
@@ -541,9 +872,10 @@
                       return h("li", { key: index }, tool);
                     }))));
               })),
-      h("div", { className: "ats-card" },
+      h(AddConnection, { add: add, disabled: busy || !!flow || !installed || !!installed.error }),
+      // Older Hermes versions still ship an MCP catalog; newer ones answer an empty list, and then this card is left out.
+      catalog && (catalog.error || (catalog.rows && catalog.rows.length)) ? h("div", { className: "ats-card" },
         h("h3", { className: "ats-h" }, "Hermes MCP catalog"),
-        !catalog ? h(window.__APP_UI__.kit.Loading, { label: "Loading…" }) :
           catalog.error ? h("p", { role: "alert", className: "ats-note" }, catalog.error) :
             h(SDK.React.Fragment, null,
               h("label", { className: "ats-connection-field" }, "Find a connection",
@@ -553,11 +885,18 @@
               matching.map(function (entry) {
                 return h(ConnectCard, { key: entry.name, entry: entry, installed: installedNames.has(entry.name),
                   disabled: busy || !installed || !!installed.error, connect: connect, signIn: signIn });
-              }))));
+              }))) : null);
   }
 
+  var MISSION = "/api/plugins/atrium-mission";
+  var DURATIONS = [[15, "15 minutes"], [60, "1 hour"], [240, "4 hours"], [0, "until I switch back"]];
+
+  /* The install's default model: where it lives and which one it is. "Test endpoint" asks the endpoint which models it
+     serves, so a model can be picked from the list instead of typed; the key stays on the server. */
   function ChatModel() {
     var status = useState(""), busy = useState(false);
+    var f_ = useState(null), found = f_[0], setFound = f_[1];
+    var t_ = useState(false), testing = t_[0], setTesting = t_[1];
     useEffect(function () {
       fetchJSON(API + "/model").then(function (r) {
         status[1](r.model ? "Current model: " + r.model : "Choose your first model.");
@@ -578,51 +917,170 @@
         status[1](r.ok ? "Saved " + body.model + ". Start a new chat to use it." : "Model selection cancelled.");
       }).catch(function (e) { status[1](errText(e)); }).finally(function () { busy[1](false); });
     }
+    function testEndpoint(event) {
+      var form = event.currentTarget.form;
+      setTesting(true); setFound(null);
+      status[1]("Testing the endpoint…");
+      post(API + "/model/test", { base_url: form.elements.base_url.value, api_key: form.elements.api_key.value })
+        .then(function (r) {
+          if (r && r.ok) {
+            setFound(r.models || []);
+            status[1](r.models && r.models.length ? "The endpoint answers: " + r.models.length + " model" + (r.models.length === 1 ? "" : "s") + " found. Pick one, or type a name." : "The endpoint answers, but lists no models.");
+          } else {
+            status[1]((r && r.error) || "The endpoint did not answer.");
+          }
+        })
+        .catch(function (e) { status[1](errText(e)); })
+        .finally(function () { setTesting(false); });
+    }
     function field(name, label, type, required) {
       return h("label", { className: "ats-connection-field" }, label,
         h("input", { className: "ats-input", name: name, type: type, required: required, autoComplete: "off" }));
     }
     return h("form", { className: "ats-card", onSubmit: save },
+      h("div", { className: "ats-h" }, "Install's default model"),
+      h("p", { className: "ats-note" }, "The model that answers when someone has not picked one of their own."),
       field("base_url", "API base URL (include /v1 if required)", "url", true),
       field("model", "Model ID", "text", true),
       field("api_key", "API key (if required)", "password", false),
-      h("button", { className: "ats-btn", disabled: busy[0], type: "submit" }, busy[0] ? "Saving…" : "Use model"),
+      found ? h("label", { className: "ats-connection-field" }, "Models the endpoint serves",
+        h("select", { className: "ats-input", value: "", onChange: function (e) {
+          if (!e.target.value) return;
+          var form = e.target.form;
+          if (form) form.elements.model.value = e.target.value;
+        } },
+          h("option", { value: "" }, "Pick one to fill the model ID"),
+          found.map(function (id) { return h("option", { key: id, value: id }, id); }))) : null,
+      h("div", { className: "ats-actions" },
+        h("button", { className: "ats-btn", type: "button", disabled: busy[0] || testing, onClick: testEndpoint }, testing ? "Testing…" : "Test endpoint"),
+        h("button", { className: "ats-btn", disabled: busy[0], type: "submit" }, busy[0] ? "Saving…" : "Use model")),
       h("p", { role: "status", className: "ats-note" }, status[0]));
   }
 
-  /* ---------- your own chat model: the install's default, or a model from a cloud provider that is already connected ---------- */
+  /* ---------- your own model: the install's default, a model on this server, or a connected cloud provider ---------- */
 
-  function MyChatModel() {
+  function YourModel() {
     var d_ = useState(null), data = d_[0], setData = d_[1];
     var p_ = useState(""), pick = p_[0], setPick = p_[1];
     var m_ = useState(""), msg = m_[0], setMsg = m_[1];
     var b_ = useState(false), busy = b_[0], setBusy = b_[1];
-    function refresh() { return fetchJSON(API + "/models").then(setData).catch(function (e) { setMsg(errText(e)); }); }
+    var n_ = useState(60), mins = n_[0], setMins = n_[1];
+    var k_ = useState([]), backups = k_[0], setBackups = k_[1];
+    var a_ = useState(""), adding = a_[0], setAdding = a_[1];
+    var h_ = useState(""), hiding = h_[0], setHiding = h_[1];
+    function refresh() {
+      return fetchJSON(MISSION + "/models").then(function (r) {
+        setData(r); setBackups(r.backups || []);
+      }).catch(function (e) { setMsg(errText(e)); });
+    }
     useEffect(function () { refresh(); }, []);
     if (!data) return h("div", { className: "ats-card", role: "status" }, msg || "Loading models…");
-    var eng = data.engine || {}, cloud = eng.engine === "cloud";
-    var selected = pick || (cloud ? eng.provider + "::" + eng.model : "default");
-    function apply() {
-      var parts = selected.split("::");
-      if (parts.length > 1 && !window.confirm("Use this cloud model? What you type in chat is sent to " + parts[0] + ".")) return;
+    var cur = data.current || {}, hidden = data.hidden || [];
+    var localModels = (data.local || {}).models || [];
+    var cloudProviders = data.cloud || [];
+    var note = cur.kind === "cloud"
+      ? "Your chats use " + cur.id + " from " + cur.provider + (cur.seconds_left == null ? "" : " · about " + Math.max(1, Math.round(cur.seconds_left / 60)) + " minutes left") + "."
+      : cur.id ? "Your chats use " + cur.id + " on this server." : "Your chats use this install's default model.";
+    function useModel() {
+      var body;
+      if (pick === "") body = { kind: "local", id: "", confirm: false };
+      else if (pick.indexOf("local:") === 0) body = { kind: "local", id: pick.slice(6), confirm: false };
+      else if (pick.indexOf("cloud:") === 0) {
+        var rest = pick.slice(6), cut = rest.indexOf("::");
+        if (!window.confirm("Use this cloud model? What you type in chat is sent to " + rest.slice(0, cut) + " and costs money.")) return;
+        body = { kind: "cloud", provider: rest.slice(0, cut), id: rest.slice(cut + 2), minutes: mins, confirm: true };
+      } else return;
       setBusy(true); setMsg("");
-      var change = parts.length > 1 ? post(API + "/models", { provider: parts.shift(), id: parts.join("::"), confirm: true }) : post(API + "/models/use-default", {});
-      change.then(function () { setPick(""); setMsg("Saved."); return refresh(); }).catch(function (e) { setMsg(errText(e)); }).finally(function () { setBusy(false); });
+      post(MISSION + "/models", body).then(function () { setMsg("Saved."); setPick(""); refresh(); })
+        .catch(function (e) { setMsg(errText(e)); }).finally(function () { setBusy(false); });
     }
-    var groups = (data.cloud || []).map(function (provider) {
+    function saveBackups(next) {
+      setBusy(true); setMsg("");
+      post(MISSION + "/models/backups", { backups: next }).then(function (r) {
+        setData(r); setBackups(r.backups || []); setMsg("Backups saved.");
+      }).catch(function (e) { setMsg(errText(e)); }).finally(function () { setBusy(false); });
+    }
+    function addBackup() {
+      var opt = (data.backupable || []).filter(function (x) { return x.provider + "::" + x.id === adding; })[0];
+      if (!opt) return;
+      saveBackups(backups.concat([{ provider: opt.provider, model: opt.id }]));
+      setAdding("");
+    }
+    function move(i, dir) {
+      var j = i + dir;
+      if (j < 0 || j >= backups.length) return;
+      var next = backups.slice();
+      var swap = next[i];
+      next[i] = next[j];
+      next[j] = swap;
+      saveBackups(next);
+    }
+    function dropBackup(i) { saveBackups(backups.filter(function (x, k) { return k !== i; })); }
+    function saveHidden(next) {
+      setBusy(true); setMsg("");
+      post(MISSION + "/models/hidden", { hidden: next }).then(function (r) {
+        setData(Object.assign({}, data, { hidden: r.hidden })); setMsg(r.hidden.length ? "Saved." : "Nothing hidden.");
+      }).catch(function (e) { setMsg(errText(e)); }).finally(function () { setBusy(false); });
+    }
+    function hideModel() {
+      var id = hiding.trim();
+      if (!id) return;
+      var next = hidden.concat([id]).filter(function (x, i, arr) { return arr.indexOf(x) === i; });
+      saveHidden(next);
+      setHiding("");
+    }
+    var localOptions = localModels.map(function (model) {
+      return h("option", { key: "local::" + model.id, value: "local:" + model.id }, model.label || model.id);
+    });
+    var cloudGroups = cloudProviders.map(function (provider) {
       return h("optgroup", { key: provider.id, label: provider.label }, provider.models.map(function (model) {
-        return h("option", { key: model, value: provider.id + "::" + model }, model);
+        return h("option", { key: provider.id + "::" + model.id, value: "cloud:" + provider.id + "::" + model.id }, model.label || model.id);
       }));
     });
+    var backupOptions = (data.backupable || []).filter(function (x) {
+      if (cur.id && x.id === cur.id && x.provider === (cur.provider || "")) return false;
+      return !backups.some(function (b) { return b.provider === x.provider && b.model === x.id; });
+    }).map(function (x) {
+      return h("option", { key: x.provider + "::" + x.id, value: x.provider + "::" + x.id }, x.label);
+    });
     return h("div", { className: "ats-card" },
-      h("div", { className: "ats-h" }, "Your chat model"),
-      h("div", { className: "ats-note" }, cloud ? "Your chats use " + eng.model + " from " + eng.provider + "." : "Your chats use this install's default model. You can pick a model from a connected cloud provider instead; it applies to you only."),
+      h("div", { className: "ats-h" }, "Your model"),
+      h("div", { className: "ats-note" }, note + " It applies to you only; everyone else keeps the install's default."),
       h("div", { className: "ats-row" },
-        h("select", { value: selected, className: "ats-btn", "aria-label": "Your chat model", disabled: busy, onChange: function (event) { setPick(event.target.value); } },
-          h("option", { value: "default" }, "This install's default model"), groups),
-        h("button", { type: "button", className: "ats-btn", disabled: busy, onClick: apply }, "Use model")),
-      !(data.cloud || []).length ? h("div", { className: "ats-note" }, "No cloud provider is connected to the agent yet. Connect one in the agent's own settings, then it appears here.") : null,
-      msg ? h("div", { className: /^Saved/.test(msg) ? "ats-msg" : "ats-err", role: "status" }, msg) : null);
+        h("select", { value: pick, className: "ats-input", "aria-label": "Your model", disabled: busy, onChange: function (event) { setPick(event.target.value); } },
+          h("option", { value: "" }, "The install's default model"),
+          localOptions.length ? h("optgroup", { label: "On this server" }, localOptions) : null,
+          cloudGroups.length ? h("optgroup", { label: "Cloud providers" }, cloudGroups) : null),
+        pick.indexOf("cloud:") === 0 ? h("select", { className: "ats-input", "aria-label": "For how long", value: mins, disabled: busy, onChange: function (event) { setMins(parseInt(event.target.value, 10)); } },
+          DURATIONS.map(function (d) { return h("option", { key: d[0], value: d[0] }, d[1]); })) : null,
+        h("button", { type: "button", className: "ats-btn", disabled: busy, onClick: useModel }, "Use model")),
+      h("div", { className: "ats-sep" }),
+      h("div", { className: "ats-row-t" }, "Backup models"),
+      h("div", { className: "ats-note" }, backups.length ? "If your model refuses a run, these answer in order." : "No backups: if your model refuses a run, you see the error. Up to five, in order."),
+      backups.map(function (b, i) {
+        return h("div", { key: b.provider + "::" + b.model, className: "ats-row" },
+          h("div", { className: "ats-row-text" }, b.provider + ": " + b.model),
+          h("div", { className: "ats-actions" },
+            h("button", { type: "button", className: "ats-btn", "aria-label": "Move up", disabled: busy || i === 0, onClick: function () { move(i, -1); } }, "↑"),
+            h("button", { type: "button", className: "ats-btn", "aria-label": "Move down", disabled: busy || i === backups.length - 1, onClick: function () { move(i, 1); } }, "↓"),
+            h("button", { type: "button", className: "ats-btn", "aria-label": "Remove", disabled: busy, onClick: function () { dropBackup(i); } }, "✕")));
+      }),
+      backups.length < 5 ? h("div", { className: "ats-row" },
+        h("select", { className: "ats-input", "aria-label": "Add a backup model", value: adding, disabled: busy, onChange: function (event) { setAdding(event.target.value); } },
+          h("option", { value: "" }, "+ add a backup model"), backupOptions),
+        h("button", { type: "button", className: "ats-btn", disabled: busy || !adding, onClick: addBackup }, "Add")) : null,
+      h("div", { className: "ats-sep" }),
+      h("div", { className: "ats-row-t" }, "Hidden models"),
+      h("div", { className: "ats-note" }, "Kept out of the lists above. Hiding a model does not change what someone already chose."),
+      hidden.length ? hidden.map(function (id) {
+        return h("div", { key: id, className: "ats-row" },
+          h("div", { className: "ats-row-text" }, id),
+          h("button", { type: "button", className: "ats-btn", disabled: busy, onClick: function () { saveHidden(hidden.filter(function (x) { return x !== id; })); } }, "Show"));
+      }) : h("div", { className: "ats-note" }, "Nothing hidden."),
+      h("div", { className: "ats-row" },
+        h("input", { className: "ats-input", "aria-label": "Model id to hide", placeholder: "model id to hide", value: hiding, disabled: busy, onChange: function (event) { setHiding(event.target.value); } }),
+        h("button", { type: "button", className: "ats-btn", disabled: busy || !hiding.trim(), onClick: hideModel }, "Hide")),
+      msg ? h("div", { className: /^Saved/.test(msg) || /^Backups/.test(msg) || /^Nothing/.test(msg) ? "ats-msg" : "ats-err", role: "status" }, msg) : null);
   }
 
   function NextcloudCard() {
@@ -630,21 +1088,51 @@
     return config.nextcloudConfigured && UI.Nextcloud ? h(UI.Nextcloud, null) : null;
   }
 
+  // Plain synonyms the Ctrl+K search also looks for, by section id. The embedded sections are
+  // iframes, so their own words cannot be read from here; these fill the gaps.
+  var SEARCH_WORDS = {
+    general: "passkey fingerprint sign-in account nextcloud shortcuts name voice",
+    toolsets: "toolsets tools on off capabilities",
+    agent: "hermes own settings thinking reasoning effort turns",
+    safety: "approvals allow always deny reason keys secrets files protection stop and ask",
+    appearance: "theme colors dark light automatic text size chat display tool calls thinking link previews diffs reopen background wallpaper look feel",
+    notifications: "quiet hours do not disturb pings buzz phone devices push urgent held",
+    schedule: "jobs cron when each runs hours minutes",
+    persona: "persona rules character identity earlier versions",
+    avatar: "avatar look customise moving background picture",
+    memory: "notes graph dots links edit forget",
+    skills: "lock prevent agent edits",
+    model: "default backup backups hidden endpoint test answers chat",
+    connections: "connect external tools integrations",
+    site: "site settings",
+    people: "users accounts access",
+    server: "health containers docker updates restart",
+  };
+  function sectionMatches(x, q) {
+    if (!q) return true;
+    var hay = (x.label + " " + (x.note || "") + " " + (SEARCH_WORDS[x.id] || "") + " " + x.id).toLowerCase();
+    return hay.indexOf(q) >= 0;
+  }
+
   var SECTIONS = [
     { id: "general", label: "General", icon: "🛠️", note: "Your agent's name and voice, and shortcuts to the other pages.", parts: [AgentCard, VoiceCard, Shortcuts, Passkeys, Account, NextcloudCard] },
-    { id: "appearance", label: "Appearance", icon: "🌈", note: "The colors of the app. Your choice follows you to every device.", parts: [Appearance] },
+    { id: "agent", label: "Agent", icon: "🤖", note: "How the agent thinks and works, for every chat. These are Hermes's own settings.", parts: [AgentSettings] },
+    { id: "toolsets", label: "Tool groups", icon: "🧰", note: "Choose which groups of tools Hermes can use on this server.", parts: [Toolsets] },
+    { id: "safety", label: "Safety", icon: "🛡️", note: "When the agent stops to ask you first, and what protects your files and keys.", parts: [SafetySettings] },
+    { id: "appearance", label: "Appearance", icon: "🌈", note: "Chat display, reading size and mode on this device. Your color theme follows you between devices.", parts: [Reading, ChatDisplay, Appearance] },
     { id: "notifications", label: "Notifications", icon: "🔔", note: "What is allowed to buzz your phone, and which devices get it.", parts: [Notifications, Devices] },
     { id: "schedule", label: "Schedule", icon: "⏰", note: "When each of the agent's jobs runs.", parts: [Schedule] },
-    { id: "persona", label: "Persona", icon: "🎭", note: "Who the agent is and the rules she works by, with every earlier version kept.", parts: [embed("persona", "The persona editor did not load.")] },
+    { id: "persona", label: "Persona", icon: "🎭", note: "Who the agent is and the rules it works by, with every earlier version kept.", parts: [embed("persona", "The persona editor did not load.")] },
     { id: "avatar", label: "Avatar", icon: "🎨", note: "Pick and customise how the agent looks.", parts: [embed("avatar", "The avatar editor did not load.")] },
-    { id: "memory", label: "Memory", icon: "🧠", note: "The agent's notes as a graph: every note a dot, every link a line. Open a note to read it; add, edit or delete notes where the server allows it.", parts: [embed("memory", "The memory view did not load.")] },
-    { id: "skills", label: "Skills", icon: "🧩", note: "What the agent knows how to do. Read, add, change or remove a skill; she uses a change from her next session.", parts: [embed("skills", "The skills editor did not load.")] },
-    { id: "engine", label: "Cloud use", icon: "☁️", note: "Which engine answers chats from the app, and what the cloud has used.", parts: [Cloud] },
-    { id: "model", label: "Chat model", icon: "🧠", note: "Choose an OpenAI-compatible endpoint for new chats.", parts: [ChatModel, MyChatModel] },
+    { id: "archive", label: "Archived chats", icon: "🗃️", note: "Automatically archive idle conversations and restore chats.", parts: [Archive] },
+    { id: "memory", label: "Memory", icon: "🧠", note: "The agent's notes as a graph: every note a dot, every link a line. Open a note to read it; add, edit or delete notes where the server allows it.", parts: [MemoryControls, embed("memory", "The memory view did not load.")] },
+    { id: "skills", label: "Skills", icon: "🧩", note: "Lock a skill to prevent agent edits. You can still edit it yourself. Changes apply from the next session.", parts: [embed("skills", "The skills editor did not load.")] },
+    { id: "usage", label: "Usage", icon: "📊", note: "Tokens, calls and sessions by model and day across this server.", parts: [Usage], ownerOnly: true },
+    { id: "model", label: "Model", icon: "🧠", note: "The model that answers your chats: the install's default, and your own choice.", parts: [ChatModel, YourModel] },
     { id: "connections", label: "Connections", icon: "🔌", note: "Connect external tools to Hermes.", parts: [Connections] },
     { id: "site", label: "Site", icon: "⚙️", parts: [embed("site", "Site settings did not load.")], ownerOnly: true },
     { id: "people", label: "People", icon: "👥", parts: [embed("people", "People settings did not load.")], ownerOnly: true },
-    { id: "server", label: "Server", icon: "🖥️", parts: [embed("server", "The server settings did not load.")], ownerOnly: true }
+    { id: "server", label: "Server", icon: "🖥️", parts: [Diagnostics, embed("server", "The server settings did not load.")], ownerOnly: true }
   ];
 
   function allSections() {      // an install can add sections: window.__APP_SETTINGS_SECTIONS__.push({ id, label, icon, note, parts: [Component], replaces: "model" })
@@ -659,36 +1147,81 @@
 
   function startSection() {
     var id = (window.location.hash || "").replace(/^#/, "");
+    if (/^plugin-[a-f0-9]{24}$/.test(id)) return id;
     return allSections().some(function (x) { return x.id === id; }) ? id : SECTIONS[0].id;
   }
 
   function Page() {
     var s_ = useState(startSection()), cur = s_[0], setCur = s_[1];
+    var q_ = useState(""), query = q_[0], setQuery = q_[1];
+    var searchRef = useRef(null);
     var config = window.__APP_CONFIG__ || {};
     var basic = config.settingsAdmin === false;
+    var owner = !basic && config.role === "owner";
+    var plugins = window.AtriumPluginSections ? window.AtriumPluginSections(owner) : [];
     useEffect(function () {
       function onHash() { setCur(startSection()); }
       window.addEventListener("hashchange", onHash);
       return function () { window.removeEventListener("hashchange", onHash); };
     }, []);
+    // Ctrl+K (Cmd+K on a Mac) jumps to the search box from anywhere on this page.
+    useEffect(function () {
+      function onKey(e) {
+        if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === "k") {
+          e.preventDefault();
+          var el = searchRef.current;
+          if (el) { el.focus(); el.select(); }
+        }
+      }
+      window.addEventListener("keydown", onKey);
+      return function () { window.removeEventListener("keydown", onKey); };
+    }, []);
     var visible = basic ? [
       { id: "general", label: "General", icon: "🛠️", parts: [Passkeys, Account, NextcloudCard] },
       SECTIONS.find(function (x) { return x.id === "appearance"; }),
+      { id: "archive", label: "Archived chats", icon: "🗃️", parts: [ArchivedList] },
       { id: "avatar", label: "Avatar", icon: "🎨", note: "Pick how your agent looks and the moving background behind it. Only you see your choice.", parts: [embed("avatar", "The avatar editor did not load.")] }
     ] : allSections().filter(function (x) {
       return !x.ownerOnly || config.role === "owner";
     });
     if (basic && config.role === "owner") visible.push(SECTIONS.find(function (x) { return x.id === "people"; }));
+    if (owner && plugins) visible = visible.concat(plugins);
     function pick(id) { setCur(id); try { window.history.replaceState(null, "", "#" + id); } catch (x) { /* ignore */ } }
+    var q = query.trim().toLowerCase();
+    var hits = visible.filter(function (x) { return sectionMatches(x, q); });
+    var navList = q ? hits : visible;
     var sec = visible.filter(function (x) { return x.id === cur; })[0] || visible[0];
+    useEffect(function () {
+      if (!sec.plugin) return;
+      var active = document.querySelector(".ats-navitem.ats-current");
+      if (active && active.scrollIntoView) active.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }, [sec.id]);
+    var missing = owner && cur !== sec.id && /^plugin-[a-f0-9]{24}$/.test(cur);
     return h("div", { className: "ats-page" },
       h("div", { className: "ats-title" }, "Settings"),
+      h("div", { className: "ats-searchrow" },
+        h("input", {
+          ref: searchRef, id: "ats-settings-search", type: "search", className: "ats-input ats-searchbox",
+          value: query, placeholder: "Search settings…", "aria-label": "Search settings", autoComplete: "off",
+          onChange: function (e) { setQuery(e.target.value); },
+          onKeyDown: function (e) {
+            if (e.key === "Escape") { setQuery(""); }
+            else if (e.key === "Enter") { var first = hits[0]; if (first) pick(first.id); }
+          },
+        }),
+        q ? h("button", { type: "button", className: "ats-btn ats-searchclear", "aria-label": "Clear search", onClick: function () { setQuery(""); } }, "×") : null,
+        h("span", { className: "ats-note ats-searchhint", "aria-hidden": "true" }, "Ctrl K"),
+        q ? h("span", { className: "ats-note ats-searchcount", role: "status" },
+          hits.length ? hits.length + (hits.length === 1 ? " match — press Enter to open it." : " matches — press Enter to open the first.")
+            : "Nothing matches — press Esc to clear.") : null),
       h("div", { className: "ats-layout" },
-        h("nav", { className: "ats-nav", "aria-label": "Settings sections" }, visible.map(function (x) {
-          return h("button", { key: x.id, type: "button", className: "ats-navitem" + (x.id === sec.id ? " ats-current" : ""), "aria-current": x.id === sec.id ? "page" : null, onClick: function () { pick(x.id); } },
-            h("span", { className: "ats-navicon", "aria-hidden": "true", style: { "--h": ({ general: 215, appearance: 300, notifications: 40, schedule: 150, persona: 320, avatar: 275, memory: 185, engine: 205, skills: 95, server: 25 })[x.id] || 260 } }, x.icon), x.label);
-        })),
+        h("nav", { className: "ats-nav", "aria-label": "Settings sections" }, navList.map(function (x) {
+          return h("button", { key: x.id, type: "button", className: "ats-navitem" + (plugins && x === plugins[0] ? " ats-first-plugin" : "") + (!missing && x.id === sec.id ? " ats-current" : ""), "aria-current": !missing && x.id === sec.id ? "page" : null, onClick: function () { pick(x.id); } },
+            h("span", { className: "ats-navicon", "aria-hidden": "true", style: { "--h": ({ general: 215, appearance: 300, notifications: 40, schedule: 150, persona: 320, avatar: 275, memory: 185, skills: 95, server: 25 })[x.id] || 260 } }, x.icon), x.label);
+        }), owner && plugins === false && h("div", { className: "ats-note", role: "alert" }, "Plugin settings unavailable. Reload to retry.")),
+        missing ? h("section", { className: "ats-panel", role: "status" }, plugins === null ? "Loading plugin settings…" : "These plugin settings are unavailable.") :
         h("section", { className: "ats-panel", key: sec.id },
+          sec.plugin && h("div", { className: "ats-note" }, "Plugin settings"),
           h("h2", { className: "ats-panel-h" }, sec.label),
           sec.note && h("div", { className: "ats-sub" }, sec.note),
           sec.parts.map(function (P, n) { return h(P, { key: n }); }))));

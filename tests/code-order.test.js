@@ -5,6 +5,8 @@ const { JSDOM } = require("jsdom");
 
 /* The coding view shows a turn in the order it happened: a remark, the tools it led to, the next remark.
    Checked while the run streams, after its messages are stored, and for a saved session opened later. */
+const SAVED = "atrium-chat-codesaved001";
+
 async function main() {
   const dom = new JSDOM("<main></main>", { url: "https://atrium.test/code", runScripts: "outside-only", pretendToBeVisual: true });
   const w = dom.window;
@@ -24,13 +26,13 @@ async function main() {
     const h = w.React.createElement;
     const root = w.ReactDOM.createRoot(w.document.querySelector("main"));
     w.__APP_UI__ = { h, config: () => ({ agentName: "Agent" }), kit: { Loading: () => null } };
-    w.__HERMES_PLUGINS__ = { register: (_, Page) => root.render(h(Page)) };
+    w.__HERMES_PLUGINS__ = { register() {} };     // Chat hosts the coding view; Host below plays its part
     w.__HERMES_PLUGIN_SDK__ = { hooks: w.React, fetchJSON: async url => {
       if (url === "/api/code/status") return { configured: true, up: true };
       if (url === "/api/code/projects") return { projects: [{ name: "demo" }], total: 1 };
-      if (url.startsWith("/api/code/sessions")) return { sessions: [{ id: "saved", title: "Saved work" }] };
+      if (url.startsWith("/api/code/sessions")) return { sessions: [{ id: SAVED, title: "Saved work", project: "demo" }] };
       if (url.startsWith("/api/code/messages")) return { messages };
-      if (url === "/api/code/send") return { run_id: "run", session_id: "session" };
+      if (url === "/api/code/send") return { run_id: "run", session_id: "atrium-chat-codesession1" };
       if (url.endsWith("/runs/run/steer")) return { ok: true, accepted: true };
       if (url.endsWith("/runs/run")) return runStatus;
       return {};
@@ -39,9 +41,15 @@ async function main() {
     w.TextDecoder = TextDecoder;
     w.fetch = async () => new Response(new ReadableStream({ start(controller) { stream = controller; } }));
     load("pages/code/compose.js");
-    load("pages/sessionlist.js");
     load("pages/code/index.js");
-    const findButton = label => [...w.document.querySelectorAll("button")].find(b => b.textContent.startsWith(label));
+    let pick;
+    function Host() {
+      const [sid, setSid] = w.React.useState("");
+      pick = setSid;
+      return h(w.__APP_CODE_CHAT__, { project: "demo", session: sid, onSession: setSid });
+    }
+    root.render(h(Host));
+    const findButton = label => [...w.document.querySelectorAll("button")].find(b => b.textContent.startsWith(label) || b.getAttribute("aria-label") === label);
     const box = () => w.document.querySelector("textarea");
     function type(message) {
       Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value").set.call(box(), message);
@@ -57,7 +65,7 @@ async function main() {
     }).filter(Boolean);
     const send = event => stream.enqueue(new TextEncoder().encode("data: " + JSON.stringify(event) + "\n\n"));
 
-    await until(() => findButton("New session") && !findButton("New session").disabled);
+    await until(() => pick && w.document.querySelector(".cd-empty") && box());
     messages = [{ role: "user", id: "u1", content: "Add a README" }];    // stored as the run starts
     type("Add a README");
     await until(() => !findButton("Send").disabled);
@@ -116,7 +124,7 @@ async function main() {
     first.click();
 
     // a saved session opened later keeps the same order from its stored messages alone
-    findButton("Saved work").click();
+    pick(SAVED);                                       // picked from Chat's list
     await until(() => rows().length === 6);
     assert.deepEqual(rows(), [
       "user Add a README",

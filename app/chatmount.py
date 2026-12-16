@@ -7,6 +7,7 @@ Chats that existed before this app (no recorded owner) belong to owners only.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -20,6 +21,7 @@ from fastapi.responses import JSONResponse
 
 from agentkit import atomic_write_text
 from chat_reactions import Reactions
+import chat_reasoning
 
 PREFIX = "/api/plugins/atrium-chat"
 CHAT_PREFIX = "atrium-chat-"
@@ -36,6 +38,8 @@ PUBLIC = ("/icon-",)
 MAX_TRANSCRIBE_BYTES = 14 * 1024 * 1024
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 MAX_ACTIVE_RUNS = 300
+ACTIVE_WINDOW = 6 * 3600       # a turn older than this is not looked for by the chat list's dots
+ACTIVE_CHECKS = 30
 MAX_LINKS = 5000
 
 
@@ -71,6 +75,13 @@ class ActiveRuns:
     def get(self, sid: str):
         entry = self._load().get(sid)
         return entry if isinstance(entry, dict) and isinstance(entry.get("run"), str) else None
+
+    def recent(self, within: float) -> dict:
+        """{session id: entry} for runs recorded in the last `within` seconds, newest first."""
+        cut = time.time() - within
+        rows = [(k, v) for k, v in self._load().items() if isinstance(v, dict) and isinstance(v.get("run"), str) and v.get("at", 0) >= cut]
+        rows.sort(key=lambda kv: kv[1].get("at", 0), reverse=True)
+        return dict(rows)
 
     def clear(self, sid: str, run_id: str) -> None:
         """Forget a run once it has ended (only if it is still the one recorded)."""
@@ -173,6 +184,32 @@ class ChatOwners:
         entry = self.active.get(sid)
         if entry:
             self.active.clear(sid, entry["run"])
+
+
+def context_reading(session, config):
+    """Last inference, never cumulative session billing counters."""
+    meta = session.get("model_config")
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return {}
+    if not isinstance(meta, dict) or not isinstance(meta.get("_usage_anchor"), dict):
+        return {}
+    anchor = meta["_usage_anchor"]
+    prompt, completion = anchor.get("prompt_tokens"), anchor.get("completion_tokens", 0)
+    if type(prompt) is not int or prompt <= 0 or type(completion) is not int or completion < 0:
+        return {}
+    route = meta.get("_context_route")
+    model = (route.get("model") if isinstance(route, dict) else None) or session.get("model")
+    active = config.get("model")
+    if isinstance(active, dict):
+        default = active.get("default") or active.get("model")
+        limit = active.get("context_length") or config.get("model_context_length")
+    else:
+        default, limit = active, config.get("model_context_length")
+    return {"used": prompt + completion,
+            "limit": limit if model and model == default and type(limit) is int and limit > 0 else None}
 
 
 def mount_chat(app, cfg, hermes, current, same_origin, agent_for) -> ChatOwners:
@@ -318,6 +355,59 @@ def mount_chat(app, cfg, hermes, current, same_origin, agent_for) -> ChatOwners:
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
+    @router.get("/reasoning/{sid}")
+    async def reasoning_get(sid: str, request: Request):
+        """The effort level this chat thinks at: the stored override, or "default" (the install's own setting governs)."""
+        who = request.state.who
+        if not CHAT_ID.fullmatch(sid) or not await may_use_session(who, sid):
+            raise HTTPException(status_code=404, detail="Not found.")
+        return {"effort": chat_reasoning.get(sid) or "default", "levels": list(chat_reasoning.LEVELS)}
+
+    @router.post("/reasoning/{sid}")
+    async def reasoning_set(sid: str, request: Request):
+        who = request.state.who
+        if not CHAT_ID.fullmatch(sid) or not await may_use_session(who, sid):
+            raise HTTPException(status_code=404, detail="Not found.")
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        effort = body.get("effort") if isinstance(body, dict) else None
+        if not isinstance(effort, str) or effort not in chat_reasoning.LEVELS:
+            raise HTTPException(status_code=400, detail="That reasoning effort is not one of the options.")
+        chat_reasoning.save(sid, effort)
+        return {"effort": effort}
+
+    @router.get("/sessions/active")
+    async def sessions_active(request: Request):
+        """Which of your chats and coding chats have a turn working right now, for the dots in the chat list:
+        {"sessions": {session id: "working" or "approval"}} ("approval": the turn waits for your yes). Only runs recorded
+        in the last ACTIVE_WINDOW seconds are checked, at most ACTIVE_CHECKS of them; ended ones are forgotten."""
+        who = request.state.who
+        agent = request.state.agent
+        endpoint = agent.api_base if agent else ""
+        rows = []
+        for sid, entry in owners.active.recent(ACTIVE_WINDOW).items():
+            if len(rows) >= ACTIVE_CHECKS:
+                break
+            if entry.get("endpoint", "") == endpoint and SESSION_ID.fullmatch(sid) and await may_use_session(who, sid):
+                rows.append((sid, entry["run"]))
+
+        async def check(sid: str, run_id: str):
+            try:
+                status, run = await (agent or hermes).api_call("GET", "/v1/runs/" + run_id)
+            except Exception:                                   # one unreachable run does not hide the others
+                return None
+            if status == 404 or (status == 200 and isinstance(run, dict) and (run.get("status") in TERMINAL or run.get("session_id") != sid)):
+                owners.active.clear(sid, run_id)
+                return None
+            if status != 200 or not isinstance(run, dict):
+                return None
+            return sid, "approval" if run.get("pending_controls") else "working"
+
+        found = await asyncio.gather(*(check(sid, rid) for sid, rid in rows))
+        return {"sessions": dict(x for x in found if x)}
+
     @router.get("/sessions/{sid}/run")
     async def session_run(sid: str, request: Request):
         """The turn still working in this session, if any: {"run": the run as GET /runs/{id} gives it} or {"run": null}.
@@ -427,7 +517,26 @@ def mount_chat(app, cfg, hermes, current, same_origin, agent_for) -> ChatOwners:
         if method == "DELETE" and status == 200:
             owners.forget(sid)
             reactions.forget(sid)
+            chat_reasoning.forget(sid)
         return reply(status, data)
+
+    @app.get("/api/sessions/{sid}/context")
+    async def session_context(sid: str, request: Request):
+        who, refused = await signed_in(request)
+        if refused:
+            return refused
+        if not SESSION_ID.fullmatch(sid) or not await may_use_session(who, sid):
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        agent = agent_for(request)
+        status, data = await session_request(agent, "GET", "/api/sessions/" + sid)
+        if status != 200 or not isinstance(data, dict):
+            return {}
+        config = {}
+        if not agent and context_reading(data, {}):
+            code, raw = await hermes.dash_call("GET", "/api/config", timeout=8, allow_redirects=False)
+            if code == 200 and isinstance(raw, dict):
+                config = raw
+        return context_reading(data, config)
 
     @app.get("/api/sessions/{sid}")
     async def session_get(sid: str, request: Request):

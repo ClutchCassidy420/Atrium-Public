@@ -81,7 +81,9 @@ class SiteSettings:
                 raise HTTPException(403, "Bad origin.")
 
         def response():
-            values = self.base | self.saved()
+            # Until the owner saves this page, the name is the one set in Settings > General (agentkit reads it from the
+            # Hermes home); show that one, so a first save here never quietly puts the name back to the install default.
+            values = self.base | {"agent_name": agentkit.agent_name()} | self.saved()
             return {"values": values, "pages": pages, "restart_fields": sorted(RESTART_FIELDS),
                     "pending_restart": sorted(key for key in RESTART_FIELDS if getattr(self.cfg, key) != values[key])}
 

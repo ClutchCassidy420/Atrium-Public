@@ -1,0 +1,18 @@
+const assert = require("node:assert/strict");
+const { JSDOM } = require("jsdom");
+const w = new JSDOM("", {url:"https://app.test", runScripts:"outside-only"}).window;
+let change;
+const media = {matches:true, addEventListener: (_, fn) => change = fn};
+w.matchMedia = () => media;
+w.eval(require("node:fs").readFileSync(require("node:path").join(__dirname, "../app/static/reading.js"), "utf8"));
+const root = w.document.documentElement;
+assert.equal(root.dataset.mode, "dark");
+w.AtriumReading.save("mode", "auto");
+assert.equal(root.dataset.mode, "light");
+media.matches = false; change();
+assert.equal(root.dataset.mode, "dark");
+w.AtriumReading.save("size", "125");
+assert.equal(root.style.fontSize, "125%");
+w.AtriumReading.save("size", "bad");
+assert.equal(root.style.fontSize, "100%");
+w.close();

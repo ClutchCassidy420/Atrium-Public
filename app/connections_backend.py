@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from typing import Literal, Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
@@ -23,6 +24,28 @@ class Enabled(BaseModel):
     enabled: StrictBool
 
 
+class AddServer(BaseModel):
+    """A connection added by its address: Hermes no longer ships an MCP catalog, so this is how one is added from Atrium."""
+    model_config = ConfigDict(extra="forbid")
+    name: StrictStr
+    url: StrictStr = Field(max_length=2048)
+    auth: Literal["none", "key", "oauth"] = "none"
+    key: Optional[StrictStr] = Field(default=None, max_length=8192)
+
+
+def fixed_https(url):
+    """The host of a plain https address (no password, fragment or template in it), else None."""
+    try:
+        parsed = urlsplit(url) if isinstance(url, str) else None
+        if (parsed and parsed.scheme == "https" and parsed.hostname and parsed.username is None and parsed.password is None
+                and not parsed.fragment and "{" not in url and "$" not in url
+                and not any(ord(c) <= 32 or ord(c) == 127 for c in url)):
+            return parsed.netloc
+    except ValueError:
+        pass
+    return None
+
+
 def catalog_entry(entry):
     if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not NAME.fullmatch(entry["name"]):
         return None
@@ -38,14 +61,8 @@ def catalog_entry(entry):
     elif oauth and fields:
         blocked = "This connection needs an app registered with the provider first. Set it up in Hermes."
     else:
-        try:
-            parsed = urlsplit(url) if isinstance(url, str) else None
-            fixed_url = (parsed and parsed.scheme == "https" and parsed.hostname
-                         and parsed.username is None and parsed.password is None
-                         and not parsed.fragment and "{" not in url and "$" not in url)
-        except ValueError:
-            fixed_url = False
-        if not fixed_url:
+        netloc = fixed_https(url)
+        if not netloc:
             blocked = "This entry requires endpoint setup in Hermes."
         elif auth not in ("none", "api_key", "oauth") or not isinstance(fields, list) or any(
             not isinstance(field, dict) or not isinstance(field.get("name"), str)
@@ -53,7 +70,7 @@ def catalog_entry(entry):
         ):
             blocked = "This entry requires authentication setup in Hermes."
         else:
-            host = parsed.netloc
+            host = netloc
     return {
         "name": entry["name"],
         "description": str(entry.get("description") or "")[:1000],
@@ -138,7 +155,10 @@ def connection_router(hermes):
     async def get_servers():
         return [
             {"name": item["name"], "enabled": item.get("enabled", True) is True,
-             "managed": item.get("source") == "plugin" or bool(item.get("plugin"))}
+             "managed": item.get("source") == "plugin" or bool(item.get("plugin")),
+             "plugin": item["plugin"] if isinstance(item.get("plugin"), str) and NAME.fullmatch(item["plugin"]) else None,
+             "oauth": item.get("auth") == "oauth",
+             "host": fixed_https(item.get("url"))}
             for item in await read_list("/servers", "servers")
             if isinstance(item, dict) and isinstance(item.get("name"), str) and NAME.fullmatch(item["name"])
         ]
@@ -159,20 +179,53 @@ def connection_router(hermes):
     async def installed():
         return {"servers": await get_servers()}
 
-    @router.post("/connections/{name}/connect")
-    async def connect(name: str, request: Request):
+    async def read_json(request, model, what):
         if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/json":
-            raise HTTPException(415, "Send connection details as JSON.")
+            raise HTTPException(415, "Send %s as JSON." % what)
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > MAX_CREDENTIAL_BODY:
-                raise HTTPException(413, "Connection details are too large.")
+                raise HTTPException(413, "The %s are too large." % what)
             raw.extend(chunk)
         # Parse manually so FastAPI's validation response cannot echo submitted credentials.
         try:
-            body = Connect.model_validate_json(raw)
+            return model.model_validate_json(raw)
         except ValidationError:
-            raise HTTPException(400, "Invalid connection details.") from None
+            raise HTTPException(400, "Invalid %s." % what) from None
+
+    # --- add a connection by its address ----------------------------------------------------------------------------------
+    # Hermes removed its built-in MCP catalog (its /api/mcp/catalog now always answers an empty list), so a connection is added
+    # the way Hermes's own apps add one: a name, the server's https address and how it signs in. Only remote (https) servers can
+    # be added here; a server that runs a command on this machine is set up in Hermes itself.
+    @router.post("/connections/add")
+    async def add(request: Request):
+        body = await read_json(request, AddServer, "connection details")
+        if not NAME.fullmatch(body.name):
+            raise HTTPException(400, "Use a short name: letters, numbers, dashes and underscores.")
+        if not fixed_https(body.url):
+            raise HTTPException(400, "Use the server's full https address, without a password in it.")
+        key = (body.key or "").strip()
+        if body.auth == "key":
+            if key.lower().startswith("bearer "):
+                key = key[7:].strip()
+            if not key or any(ord(c) < 32 or ord(c) == 127 for c in key):
+                raise HTTPException(400, "Paste the server's access key.")
+        elif key:
+            raise HTTPException(400, "A key is only sent with the 'access key' sign-in.")
+        payload = {"name": body.name, "url": body.url.strip(), "auth": {"key": "header"}.get(body.auth, body.auth)}
+        if body.auth == "key":
+            payload["bearer_token"] = key
+        async with changes:
+            if any(server["name"] == body.name for server in await get_servers()):
+                raise HTTPException(409, "A connection with this name already exists.")
+            await call("POST", "/servers", payload, timeout=30)
+            if body.auth == "oauth":
+                return {"ok": True, "flow": flow_view(await call("POST", "/servers/" + body.name + "/auth", {}, timeout=45))}
+        return {"ok": True, "flow": None}
+
+    @router.post("/connections/{name}/connect")
+    async def connect(name: str, request: Request):
+        body = await read_json(request, Connect, "connection details")
         async with changes:
             entry = next((item for item in await get_catalog() if item["name"] == name), None)
             if entry is None:
@@ -223,7 +276,13 @@ def connection_router(hermes):
         async with changes:
             entry = next((item for item in await get_catalog() if item["name"] == name), None)
             if entry is None:
-                raise HTTPException(404, "Catalog entry not found.")
+                # Not in a catalog: an installed connection that signs in with OAuth can be signed in (again) by itself.
+                server = next((item for item in await get_servers() if item["name"] == name), None)
+                if server is None:
+                    raise HTTPException(404, "Connection not found.")
+                if server["managed"] or not server["oauth"]:
+                    raise HTTPException(400, "This connection does not sign in with OAuth.")
+                return flow_view(await call("POST", "/servers/" + name + "/auth", {}, timeout=45))
             if entry["blocked"]:
                 raise HTTPException(400, entry["blocked"])
             if not entry["oauth"]:

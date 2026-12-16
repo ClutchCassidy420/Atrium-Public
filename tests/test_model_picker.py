@@ -147,6 +147,40 @@ def test_only_owners_can_use_the_picker(app):
     assert login(app, "bob", PW2, ip="10.5.0.2").status_code == 303
     assert app.get(P).status_code in (403, 404)
     assert app.post(P, json={"kind": "local", "id": ""}, headers=H).status_code in (403, 404)
+    assert app.get(P + "/hidden").status_code in (403, 404)
+    assert app.post(P + "/hidden", json={"hidden": ["llama-local"]}, headers=H).status_code in (403, 404)
+    assert app.post(P + "/backups", json={"backups": []}, headers=H).status_code in (403, 404)
+
+
+def test_hidden_models_leave_the_lists_but_can_come_back(app):
+    r = app.post(P + "/hidden", json={"hidden": ["llama-local", "vendor/model-1", "llama-local"]}, headers=H).json()
+    assert r == {"hidden": ["llama-local", "vendor/model-1"]}                            # duplicates collapse
+    state = app.get(P).json()
+    assert "llama-local" not in [m["id"] for m in state["local"]["models"]]
+    assert all(p["id"] != "openrouter" for p in state["cloud"])                          # its only model is hidden: the provider drops out
+    assert state["hidden"] == ["llama-local", "vendor/model-1"]
+    app.post(P, json={"kind": "local", "provider": "ollama", "id": "llama-local"}, headers=H)
+    assert app.get(P).json()["current"]["id"] == "llama-local"                           # hiding does not touch a choice already made
+    assert app.post(P + "/hidden", json={"hidden": ["a b"]}, headers=H).status_code == 400
+    app.post(P + "/hidden", json={"hidden": []}, headers=H)
+    assert "llama-local" in [m["id"] for m in app.get(P).json()["local"]["models"]]
+
+
+def test_backup_models_are_an_ordered_list_of_listed_models(app):
+    app.post(P, json={"kind": "local", "provider": "ollama", "id": "qwen-local"}, headers=H)
+    r = app.post(P + "/backups", json={"backups": [{"provider": "ollama", "model": "llama-local"},
+                                                   {"provider": "openrouter", "model": "vendor/model-1"}]}, headers=H)
+    assert r.status_code == 200
+    assert r.json()["backups"] == [{"provider": "ollama", "model": "llama-local"}, {"provider": "openrouter", "model": "vendor/model-1"}]
+    assert chat_model.selection("alice")["backups"][0]["model"] == "llama-local"
+    assert app.post(P + "/backups", json={"backups": [{"provider": "ollama", "model": "qwen-local"}]}, headers=H).status_code == 409      # the chosen model
+    assert app.post(P + "/backups", json={"backups": [{"provider": "ollama", "model": "not-there"}]}, headers=H).status_code == 409       # not listed
+    assert app.post(P + "/backups", json={"backups": [{"provider": "ollama", "model": "a b"}]}, headers=H).status_code == 400             # not a name
+    r = app.post(P + "/backups", json={"backups": [{"provider": "ollama", "model": "llama-local"},
+                                                   {"provider": "ollama", "model": "llama-local"}]}, headers=H).json()
+    assert r["backups"] == [{"provider": "ollama", "model": "llama-local"}]                                                     # duplicates collapse
+    r = app.post(P + "/backups", json={"backups": []}, headers=H).json()
+    assert r["backups"] == [] and chat_model.selection("alice")["model"] == "qwen-local"                                      # clearing keeps the pick
 
 
 @pytest.mark.parametrize("bad", [{"engine": "local", "provider": "ollama"}, {"engine": "local", "provider": "a b", "model": "m"},

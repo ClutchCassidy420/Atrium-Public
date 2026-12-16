@@ -13,6 +13,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 import extension_hooks
 from connections_backend import connection_router
+from agent_config import agent_config_router
+from market_backend import market_router
+from market_manage import manage_router
+from plugin_settings import plugin_settings_router
+from market_skills import skills_manage_router, skills_router
 from guards import OWNERS_ONLY, role_guard
 from model_setup import model_setup_router
 
@@ -97,8 +102,20 @@ def mount_owner_pages(app, cfg, hermes, current, same_origin, users) -> None:
 
     app.include_router(model_setup_router(hermes), prefix=prefix_for("settings"), dependencies=[Depends(guard)])
     app.include_router(connection_router(hermes), prefix=prefix_for("settings"), dependencies=[Depends(guard)])
+    app.include_router(agent_config_router(hermes), prefix=prefix_for("settings"), dependencies=[Depends(guard)])
+    app.include_router(plugin_settings_router(hermes), prefix=prefix_for("settings"), dependencies=[Depends(guard)])
+    # the Market: everyone who may use the app may browse Hermes's plugin catalog; changing what is installed stays owner-only
+    browse = role_guard(cfg, current, same_origin, "use")
+    market = market_router(hermes)
+    app.include_router(market, prefix=prefix_for("market"), dependencies=[Depends(browse)])
+    app.include_router(manage_router(hermes, market.market), prefix=prefix_for("market"), dependencies=[Depends(guard)])
+    skills = skills_router(hermes)
+    app.include_router(skills, prefix=prefix_for("market"), dependencies=[Depends(browse)])
+    app.include_router(skills_manage_router(skills.skills), prefix=prefix_for("market"), dependencies=[Depends(guard)])
 
+    from addon_updates import AddonUpdates
     hostctl_backend.configure(cfg, hermes)
+    app.state.addons = AddonUpdates(cfg.data_dir / "addon-updates.json", market.market, skills.skills, hostctl_backend._call)
     import overview
     overview.HOST_ACTIONS = bool(cfg.host_action_url and cfg.host_action_key)
     app.include_router(hostctl_backend.router, prefix="/api/host", dependencies=[Depends(guard)])

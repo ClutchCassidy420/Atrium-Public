@@ -86,6 +86,29 @@
   }
 
   function render(src, opts) {
+    if (!opts || !opts.chat) return blocks(src, opts);
+    var collapse = true, hide = false, previews = false;
+    try {
+      collapse = localStorage.getItem("atc.collapse") !== "0";
+      hide = localStorage.getItem("atc.diff") === "1";
+      previews = localStorage.getItem("atc.links") === "1";
+    } catch (e) {}
+    var source = String(src || ""), out = [];
+    var thinking = source.match(/^\s*<think>([\s\S]*?)(?:<\/think>|$)/i);
+    if (thinking) {
+      out.push(h("details", { key: "thought", open: !collapse }, h("summary", null, "Thinking"), thinking[1]));
+      source = source.slice(thinking[0].length);
+    }
+    var urls = previews && !opts.streaming ? new Set() : null;
+    out = out.concat(blocks(source, { streaming: opts.streaming, hide: hide, urls: urls }));
+    if (urls) urls.forEach(function (url) {
+      out.push(h("a", { key: url, href: url, className: "atc-destination", target: "_blank", rel: "noopener noreferrer" },
+        h("strong", null, new URL(url).hostname), h("span", null, new URL(url).pathname)));
+    });
+    return out;
+  }
+
+  function blocks(src, opts) {
     var streaming = !!(opts && opts.streaming);
     var V = window.AtriumVisuals;
     var lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
@@ -102,7 +125,9 @@
         i++;
         var key = "b" + (k++), body = code.join("\n");
         var drawn = V && V.renderFence ? V.renderFence(fence[1], body, { key: key, closed: closed, streaming: streaming, CodeBlock: CodeBlock }) : null;
-        out.push(drawn || h(CodeBlock, { key: key, lang: fence[1], code: body }));
+        var block = drawn || h(CodeBlock, { key: key, lang: fence[1], code: body });
+        out.push(opts && opts.hide && /^(diff|patch)$/i.test(fence[1])
+          ? h("details", { key: key }, h("summary", null, "Show changes"), block) : block);
         continue;
       }
       var hd = /^(#{1,4})\s+(.*)$/.exec(line);
@@ -143,6 +168,13 @@
       while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i], lines[i + 1])) { para.push(lines[i]); i++; }
       var kids = [];
       para.forEach(function (pl, pi) { if (pi) kids.push(h("br", { key: "br" + pi })); kids = kids.concat(inline(pl, "p" + k + "-" + pi)); });
+      if (opts && opts.urls) kids.forEach(function (kid) {
+        if (!kid || kid.type !== "a" || opts.urls.size >= 3) return;
+        try {
+          var dest = new URL(kid.props.href);
+          if (/^https?:$/.test(dest.protocol) && !dest.username && !dest.password) opts.urls.add(dest.href);
+        } catch (e) {}
+      });
       out.push(h("p", { key: "b" + (k++), className: "atc-p" }, kids));
     }
     return out;

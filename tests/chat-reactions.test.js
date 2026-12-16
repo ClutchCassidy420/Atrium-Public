@@ -121,7 +121,7 @@ const SID = "atrium-chat-abcdef123";
   Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value").set.call(box, "Hello");
   box.dispatchEvent(new w.Event("input", { bubbles: true }));
   await settle();
-  click([...w.document.querySelectorAll("button")].find(b => b.textContent === "Send"));
+  click([...w.document.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === "Send"));
   await settle();
   const emit = event => stream.enqueue(new TextEncoder().encode("data: " + JSON.stringify(event) + "\r\n\r\n"));
   emit({ event: "message.delta", delta: "Live words" });

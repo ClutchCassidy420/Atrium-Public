@@ -38,3 +38,26 @@ html[data-theme="contrast"] {
   --primary-rgb: 255, 212, 0; --accent-rgb: 0, 229, 255; --secondary-rgb: 255, 102, 255; --line-rgb: 255, 255, 255; --surface-deep: #0c0c0c; --stage-bg: #000000;
   --page-background: var(--color-background);
 }
+
+/* The device light palette takes precedence over the saved dark palette. */
+html:root[data-mode="light"] {
+  color-scheme: light;
+  --color-background:#f5f7fc; --color-foreground:#192540; --color-midground:#27334f;
+  --color-card:#fff; --color-muted:#e9eef8; --color-muted-foreground:#52627e;
+  --color-primary:#5145bd; --color-primary-foreground:#fff; --color-accent:#00697a;
+  --color-destructive:#b32249; --color-success:#08714f; --color-warning:#925300;
+  --color-border:#ced6e6; --color-ring:#156685; --color-secondary:#a62964;
+  --primary-rgb:81,69,189; --accent-rgb:0,105,122; --secondary-rgb:166,41,100;
+  --line-rgb:70,86,120; --surface-deep:#fff; --stage-bg:#edf1f9;
+  --page-background:linear-gradient(135deg,#f1f4ff,#f8fafd 50%,#edf6f9);
+}
+html[data-mode="light"] :is(.ats-input,.ats-input option,.atc-textarea,.ats-searchrow input,.hx-field) {
+  color:var(--color-foreground); color-scheme:light;
+}
+html[data-mode="light"] .atc-page { --atc-panel:#fff; }
+html[data-mode="light"] :is(.atc-side,.atc-head,.atc-composer,.atc-pop,.hx-pop,.atc-starter,.ats-searchrow,.vn-side,.ats-theme) {
+  background:var(--color-card); color:var(--color-foreground);
+}
+html[data-mode="light"] :is(.atc-codeblock,.atc-md pre,.atc-md code) {
+  background:var(--color-muted); color:var(--color-foreground);
+}
