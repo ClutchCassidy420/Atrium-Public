@@ -203,6 +203,7 @@ def _pinned_setup(hc, monkeypatch, tmp_path):
     group = {"project": "voice", "dir": str(tmp_path), "files": [str(compose)],
              "services": {"s": {"service": "s", "containers": ["voice-s-1"], "image_id": "sha256:old", "ref": "x/y:1.0.0", "kind": "pinned", "built": False}}}
     monkeypatch.setattr(hc, "discover", lambda: {"voice": group})
+    monkeypatch.setattr(hc, "registry_tags", lambda host, repo: ["1.0.0", "1.1.0"])   # the update re-checks the registry before it moves: it must see the same 1.1.0 the saved state offers
     monkeypatch.setattr(hc, "TIER_LOW", {"voice"})
     monkeypatch.setattr(hc, "DRY", False)
     (tmp_path / "containers.json").write_text(json.dumps({"projects": {"voice": {"project": "voice", "tier": "low", "update": True,

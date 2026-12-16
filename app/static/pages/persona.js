@@ -1,10 +1,10 @@
-/* Persona: who the agent is and the rules she works by (her soul file), with every earlier version kept, and which engine answers chats.
+/* Persona: who the agent is and the rules she works by (her soul file), with every earlier version kept.
    A framework page, owner only. The text is read and saved through the agent's own dashboard; nothing here edits a file directly. */
 (function () {
   "use strict";
   var SDK = window.__HERMES_PLUGIN_SDK__, REG = window.__HERMES_PLUGINS__, UI = window.__APP_UI__;
   if (!SDK || !REG || !UI) return;
-  var h = UI.h, useState = SDK.hooks.useState, useEffect = SDK.hooks.useEffect, Card = UI.Card, Chip = UI.Chip, Empty = UI.Empty;
+  var h = UI.h, useState = SDK.hooks.useState, useEffect = SDK.hooks.useEffect, Card = UI.Card, Empty = UI.Empty;
   var BASE = "/api/plugins/atrium-mission";
   var JSONH = { "Content-Type": "application/json" };
 
@@ -61,39 +61,11 @@
       preview ? h("div", { className: "hm-answer", "aria-label": "Preview of " + when(preview.id.slice(5, 20)) }, preview.text) : null);
   }
 
-  function Engine(props) {
-    var name = props.name;
-    var a = useState(null), eng = a[0], setEng = a[1];
-    var b = useState(""), msg = b[0], setMsg = b[1];
-    var c = useState(""), model = c[0], setModel = c[1];
-    var d = useState("60"), minutes = d[0], setMinutes = d[1];
-    var e = useState(false), ok = e[0], setOk = e[1];
-    function load() { return SDK.fetchJSON(BASE + "/engine").then(function (s) { setEng(s); if (!model && s.claude_models && s.claude_models[0]) setModel(s.claude_models[0].id); }, function (x) { setMsg(why(x)); }); }
-    useEffect(function () { load(); }, []);
-    if (!eng) return h(Card, { title: "Which brain answers" }, h("p", { className: "hm-sub" }, msg || "Loading…"));
-    var cloud = eng.engine === "claude";
-    function go(body) { setMsg(""); post("/engine", body).then(function () { setOk(false); return load(); }, function (x) { setMsg(why(x)); }); }
-    return h(Card, { title: "Which brain answers", aside: h(Chip, { tone: cloud ? "warn" : "ok", dot: true }, cloud ? "Cloud" : "Local") },
-      h("p", { className: "hm-sub" }, cloud ? name + " is answering chats from the app with " + (eng.model || "a cloud model") + (eng.seconds_left ? " for another " + Math.ceil(eng.seconds_left / 60) + " minutes." : " until you switch back.")
-        : "Chats from the app are answered by your own local model. Scheduled jobs always use the local model."),
-      cloud ? h("button", { type: "button", className: "hm-btn", onClick: function () { go({ engine: "local" }); } }, "Switch back to local")
-        : eng.claude_available ? h("div", null,
-          h("p", { className: "hm-sub" }, "What you send while the cloud is on goes to Anthropic and is billed to your account."),
-          h("div", { className: "hm-ask-row", style: { margin: "8px 0", flexWrap: "wrap" } },
-            h("select", { className: "hm-select", value: model, "aria-label": "Cloud model", onChange: function (ev) { setModel(ev.target.value); } }, eng.claude_models.map(function (m) { return h("option", { key: m.id, value: m.id }, m.label); })),
-            h("select", { className: "hm-select", value: minutes, "aria-label": "For how long", onChange: function (ev) { setMinutes(ev.target.value); } },
-              [["15", "15 minutes"], ["60", "1 hour"], ["240", "4 hours"], ["0", "until I switch back"]].map(function (o) { return h("option", { key: o[0], value: o[0] }, o[1]); }))),
-          h("label", { className: "hm-check-row" }, h("input", { type: "checkbox", checked: ok, onChange: function (ev) { setOk(ev.target.checked); } }), " I understand and want to use the cloud."),
-          h("button", { type: "button", className: "hm-btn", disabled: !ok, onClick: function () { go({ engine: "claude", model: model, minutes: +minutes, confirm: true }); } }, "Switch to cloud"))
-          : h(Empty, null, "No cloud key is set up on this server, so chats stay on your local model."),
-      msg ? h("p", { className: "hm-err", role: "alert" }, msg) : null);
-  }
-
   function Page() {
     var cfg = UI.config(), name = cfg.agentName || "Assistant";
     return h("div", { className: "hm" },
-      h("header", { className: "hm-top" }, h("div", null, h("h1", null, "Persona"), h("p", { className: "hm-sub" }, "Who " + name + " is, and which brain answers their chats."))),
-      h(Soul, { name: name }), h(Engine, { name: name }));
+      h("header", { className: "hm-top" }, h("div", null, h("h1", null, "Persona"), h("p", { className: "hm-sub" }, "Who " + name + " is."))),
+      h(Soul, { name: name }));
   }
 
   window.__APP_SUBPAGES__ = Object.assign(window.__APP_SUBPAGES__ || {}, { persona: Page });     // shown inside Settings

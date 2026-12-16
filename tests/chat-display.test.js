@@ -1,0 +1,18 @@
+const assert = require("node:assert/strict");
+const { JSDOM } = require("jsdom");
+const w = new JSDOM("", {url:"https://app.test", runScripts:"outside-only"}).window;
+w.__HERMES_PLUGIN_SDK__ = {React: {createElement: (type, props, ...kids) => ({type, props, kids})}, hooks:{}};
+w.eval(require("node:fs").readFileSync(require("node:path").join(__dirname, "../app/static/pages/markdown.js"), "utf8"));
+const md = w.AtriumMarkdown;
+const text = "<think>note</think>\nhttps://example.org/page\n```diff\n+a\n```";
+w.localStorage.setItem("atc.diff", "1");
+w.localStorage.setItem("atc.links", "1");
+const result = md.render(text, {chat:true});
+assert.equal(result[0].props.open, false);
+assert.equal(result.filter(n => n.type === "details").length, 2);
+assert.equal(result.at(-1).props.href, "https://example.org/page");
+assert.ok(!md.render(text, {}).some(n => n.type === "details"));
+w.localStorage.setItem("atc.collapse", "0");
+assert.equal(md.render(text, {chat:true})[0].props.open, true);
+assert.ok(!md.render(text, {chat:true, streaming:true}).some(n => n.type === "a"));
+w.close();

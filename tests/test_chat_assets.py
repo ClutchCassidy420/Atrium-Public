@@ -42,10 +42,19 @@ def test_the_page_script_only_uses_what_the_helpers_export():
     assert "LIVE.cut" in page and "LIVE.MIN_FIRST" in page and "LIVE.MIN_NEXT" in page and "(L.started ? 60 : 25)" not in page
 
 
-def test_both_session_pages_load_the_shared_session_list_first():
+def test_chat_loads_the_shared_session_list_and_the_coding_view_first():
+    """One Chat for everything: plain chats and coding chats share the page, so the list and the coding view load before it."""
     pages = json.loads((APP / "pages.json").read_text(encoding="utf-8"))
-    for pid in ("chat", "code"):
-        page = next(p for p in pages if p["id"] == pid)
-        assert page["scripts"].index("/static/pages/sessionlist.js") < page["scripts"].index("/static/pages/%s/index.js" % pid), pid
-        assert "/static/pages/sessionlist.css" in page["styles"], pid
-        assert "window.__APP_SESSIONS__" in (APP / "static/pages" / pid / "index.js").read_text(encoding="utf-8"), pid
+    page = next(p for p in pages if p["id"] == "chat")
+    s = page["scripts"]
+    assert s.index("/static/pages/sessionlist.js") < s.index("/static/pages/chat/index.js")
+    assert s.index("/static/pages/code/compose.js") < s.index("/static/pages/code/index.js") < s.index("/static/pages/chat/index.js")
+    assert s.index("/static/vendor/xterm/xterm.js") < s.index("/static/pages/code/index.js")
+    assert "/static/pages/sessionlist.css" in page["styles"] and "/static/pages/code/style.css" in page["styles"]
+    chat = (APP / "static/pages/chat/index.js").read_text(encoding="utf-8")
+    code = (APP / "static/pages/code/index.js").read_text(encoding="utf-8")
+    assert "window.__APP_SESSIONS__" in chat and "window.__APP_CODE_CHAT__" in chat
+    assert "window.__APP_CODE_CHAT__ = " in code
+    # the coding page itself is the idea pipeline now, under Work
+    coding = next(p for p in pages if p["id"] == "code")
+    assert coding["label"] == "Idea pipeline" and coding["group"] == "Work" and not coding.get("subgroup")

@@ -59,6 +59,14 @@
   background: none; border: 0; cursor: pointer; }
 .asl-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asl-on .asl-title { font-weight: 600; }
+/* status marks: working (a soft pulse), waiting for approval (amber), a new reply since last opened (accent, bold title) */
+.asl-dot { flex: none; width: 0.5rem; height: 0.5rem; margin: 0 0.4rem 0 0.1rem; border-radius: 50%; }
+.asl-dot-working { background: rgba(var(--primary-rgb, 139, 123, 255), 0.95); animation: asl-pulse 1.4s ease-in-out infinite; }
+.asl-dot-approval { background: #e0a43a; box-shadow: 0 0 0 2px rgba(224, 164, 58, 0.25); }
+.asl-dot-unread { background: rgba(var(--primary-rgb, 139, 123, 255), 0.95); }
+.asl-title-new { font-weight: 600; color: var(--asl-fg); }
+@keyframes asl-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.8); } }
+@media (prefers-reduced-motion: reduce) { .asl-dot-working { animation: none; } }
 .asl-chev { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 1.3rem; height: 1.3rem; padding: 0; color: var(--asl-muted);
   background: none; border: 0; border-radius: 5px; cursor: pointer; transform: rotate(-90deg); transition: transform 0.12s ease; }
 .asl-chev.asl-chev-open { transform: none; }

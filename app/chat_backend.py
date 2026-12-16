@@ -21,7 +21,7 @@ Routes (mounted by the Hermes dashboard under /api/plugins/atrium-chat):
   GET  /runs/{run_id}              run state (used to find approval requests)
   POST /runs/{run_id}/stop         stop a run
   POST /runs/{run_id}/steer        add a message to a run that is still working (read after its next tool call)
-  POST /runs/{run_id}/approval     approve once / deny a pending request
+  POST /runs/{run_id}/approval     answer a pending request: allow once / this session / always / deny, optionally with a reason
   GET  /sessions/{sid}/run         the turn still working in a session, so a reloaded page can follow it again (in chatmount.py)
   GET  /manifest.webmanifest       the app manifest (so the page can be installed as an app)
   GET  /sw.js                      the service worker (shows notifications; scope "/")
@@ -55,10 +55,12 @@ from pydantic import BaseModel, Field
 import chat_files
 import chat_model
 import chat_push
+import chat_reasoning
 from chat_push import (B64U_RE, ENDPOINT_RE, GROUPS, MAX_SUBSCRIPTIONS, TIME_RE, held_path, in_quiet, load_prefs, locked,
                        notify, prefs_path, push_state, push_save, spawn, watch_run)
 from chat_push import flush_held, notify_sync  # noqa: F401  (re-exported: the host watcher and the agent's notify command import them from here)
 from pngicons import draw_badge, draw_icon
+import agentkit as _agentkit
 from agentkit import (atomic_write_text, AgentRoute as _AgentRoute, agent_name as _agent_name, api_base as _api_base,
                       api_key as _api_key, call as _call, check_run_id as _check_run_id, hermes_home as _hermes_home,
                       RUN_ID_RE, valid_agent_name, save_agent_name)
@@ -71,6 +73,7 @@ router = APIRouter(route_class=_AgentRoute)
 
 MAX_MESSAGE_CHARS = 60000
 MAX_STEER_CHARS = 8000                 # a note added to a run in progress; longer text goes as an ordinary message
+DENY_REASON_MAX = 280                  # the reason of a denial, as long Hermes's own /deny keeps it to one line
 MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 6 * 1024 * 1024      # per image, after decoding (the page shrinks images well below this)
 _IMAGE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
@@ -108,6 +111,7 @@ class SendBody(BaseModel):
     session_id: str = Field(min_length=10, max_length=60)
     message: str = Field(default="", max_length=MAX_MESSAGE_CHARS)
     images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
+    reasoning: Optional[str] = Field(default=None, max_length=16)   # first message of a brand-new chat: the effort the page picked before any session existed
 
 
 class SteerBody(BaseModel):
@@ -117,7 +121,8 @@ class SteerBody(BaseModel):
 class ApprovalBody(BaseModel):
     request_id: str = Field(min_length=1, max_length=200)
     execution_generation: Optional[int] = Field(default=None, ge=0)
-    choice: Literal["once", "deny"]
+    choice: Literal["once", "session", "always", "deny"]
+    reason: Optional[str] = Field(default=None, max_length=400)   # the reason for a denial; it rides on as a steer
 
 
 # --- routes ------------------------------------------------------------------
@@ -149,6 +154,8 @@ async def status(request: Request) -> dict:
 async def send(body: SendBody, request: Request) -> dict:
     if not _SESSION_RE.fullmatch(body.session_id):
         raise HTTPException(status_code=400, detail="Invalid chat id.")
+    if body.reasoning is not None and body.reasoning not in chat_reasoning.LEVELS:
+        raise HTTPException(status_code=400, detail="That reasoning effort is not one of the options.")
     message = body.message.strip()
     parts: list[dict] = []
     for url in body.images:
@@ -174,7 +181,28 @@ async def send(body: SendBody, request: Request) -> dict:
     payload: dict[str, Any] = {"input": run_input, "session_id": body.session_id, "instructions": instructions}
     if not request.state.agent:
         payload.update(chat_model.override(request.state.who["user"], _engine_now()))
-    _, run = await run_call(request, "POST", "/v1/runs", payload)
+    effort = body.reasoning if body.reasoning else chat_reasoning.get(body.session_id)
+    if isinstance(effort, str) and effort in chat_reasoning.LEVELS and effort != "default":
+        payload["model_options"] = {"reasoning": {"effort": effort}}
+        if body.reasoning:
+            chat_reasoning.save(body.session_id, effort)      # a new chat's first message: remember the level for the rest of the chat
+    run = None
+    try:
+        _, run = await run_call(request, "POST", "/v1/runs", payload)
+    except HTTPException:
+        # the chosen model may refuse the run: the person's backup models answer in order
+        for backup in chat_model.backups(request.state.who["user"]):
+            alt = {k: v for k, v in payload.items() if k not in ("model", "provider", "require_model_lock")}
+            alt["model"] = backup["model"]
+            alt["provider"] = backup["provider"]
+            alt["require_model_lock"] = bool(payload.get("require_model_lock"))
+            try:
+                _, run = await run_call(request, "POST", "/v1/runs", alt)
+                break
+            except HTTPException:
+                continue
+        if run is None:
+            raise
     run_id = run.get("run_id")
     if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
         raise HTTPException(status_code=502, detail="The agent API returned an unexpected answer.")
@@ -279,11 +307,24 @@ async def steer_run(run_id: str, body: SteerBody, request: Request) -> dict:
 
 
 @router.post("/runs/{run_id}/approval")
-async def approve_run(run_id: str, body: ApprovalBody) -> dict:
+async def approve_run(run_id: str, body: ApprovalBody, request: Request) -> dict:
+    """Answer a pending approval: allow once, allow this session, always allow, or deny.
+
+    The reason for a denial has no field in the agent API's approval call (its body is checked strictly, so an extra
+    field would be refused), so it rides on afterwards as a steer — a note to the run in progress — and the agent hears
+    why, not just that it was denied. If the run has already finished, the denial stands and the reason is dropped.
+    """
+    rid = _check_run_id(run_id)
     payload: dict[str, Any] = {"request_id": body.request_id, "choice": body.choice}
     if body.execution_generation is not None:
         payload["execution_generation"] = body.execution_generation
-    _, res = await _call("POST", "/v1/runs/" + _check_run_id(run_id) + "/approval", payload)
+    _, res = await _call("POST", "/v1/runs/" + rid + "/approval", payload)
+    why = (body.reason or "").strip()[:DENY_REASON_MAX]
+    if body.choice == "deny" and why:
+        try:
+            await run_call(request, "POST", "/v1/runs/" + rid + "/steer", {"input": "The user denied that command. Reason: " + why})
+        except Exception:
+            pass    # the run may have finished before the reason could be handed on; the denial itself stands
     return {"ok": True, "status": res.get("status")}
 
 
@@ -442,7 +483,7 @@ class AgentBody(BaseModel):
 
 @router.get("/agent")
 async def agent_info() -> dict:
-    return {"name": _agent_name(), "default": "Assistant"}
+    return {"name": _agent_name(), "default": "Assistant", "site": bool(_agentkit.SITE_AGENT_NAME)}
 
 
 @router.post("/agent")
@@ -450,6 +491,8 @@ async def agent_set(body: AgentBody) -> dict:
     name = " ".join(body.name.split())
     if not valid_agent_name(name):
         raise HTTPException(status_code=400, detail="Use letters, numbers, spaces, dots, apostrophes or hyphens (up to 40 characters).")
+    if _agentkit.SITE_AGENT_NAME:     # the owner's Site settings hold the name; a second copy here would never show
+        raise HTTPException(status_code=409, detail="The name is set in Settings > Site. Change it there.")
     save_agent_name(name)
     return {"name": name}
 

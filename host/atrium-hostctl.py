@@ -797,6 +797,12 @@ def run_container(op: str, project: str) -> int:
         return finish(ok, note, restore_point=point["id"])
 
     # update
+    step("checking for the newest version")
+    try:                                   # the saved check can be hours old: look again so the update goes to the newest release
+        run_check(only=[project])
+        cached = {p["project"]: p for p in container_state()["projects"]}.get(project, cached)
+    except Exception:      # noqa: BLE001
+        pass
     todo = [x for x in cached.get("services", []) if x.get("update")]
     if not todo:
         return finish(False, "nothing to update here")

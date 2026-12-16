@@ -36,7 +36,8 @@ const SKILLS = { exists: true, writable: true, skills: [
 const BODY = "---\nname: summarize\ndescription: Summarise a long text\n---\nBody\n";
 
 async function skillsPage(handler) {
-  const { w, calls } = boot(["pages/settings/skills.js"], handler);
+  const { w, calls } = boot(["pages/settings/skills.js", "pages/market/skills.js"], (url, o) => url.endsWith("/skills/installed") ? { skills: [] } : handler(url, o));
+  w.__APP_CONFIG__.settingsAdmin = true;
   w.ReactDOM.createRoot(w.document.getElementById("root")).render(w.React.createElement(w.__APP_SUBPAGES__.skills));
   await settle();
   return { w, calls };
@@ -46,9 +47,9 @@ async function skillsPage(handler) {
   // ---- Skills: list, search, open, edit and save
   let r = await skillsPage(async (url, o) => url.endsWith("/list") ? SKILLS : url.includes("/skill?id=") ? { id: "x", body: BODY, files: ["notes.txt"], writable: !/locked/.test(url) } : { ok: true });
   let w = r.w, $ = s => w.document.querySelector(s), $$ = s => [...w.document.querySelectorAll(s)];
-  assert.equal($$(".ats-skill").length, 2);
+  assert.equal($$(".mk-row-static").length, 2);
   setValue(w, $("input[type=search]"), "summar"); await settle();
-  assert.equal($$(".ats-skill").length, 1);
+  assert.equal($$(".mk-row-static").length, 1);
   click(w, button(w, /Edit summarize/)); await settle();
   assert.ok($("[role=dialog]") && /Edit skill/.test($("[role=dialog]").textContent));
   assert.equal($("textarea").value, BODY);

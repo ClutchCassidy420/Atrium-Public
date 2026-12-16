@@ -604,6 +604,14 @@ async def browser_ws(ws: WebSocket, target: str):
                         await call("Runtime.evaluate", {"expression": "history.%s()" % e["dir"]})
                     elif t == "reload":
                         await call("Page.reload")
+                    elif t == "quality":
+                        # the page asks for a sharper (or cheaper) picture while it is enlarged; clamp and restart the cast
+                        try:
+                            q = max(10, min(100, int(e.get("value", 62))))
+                        except (TypeError, ValueError):
+                            q = 62
+                        await call("Page.stopScreencast")
+                        await call("Page.startScreencast", {"format": "jpeg", "quality": q, "maxWidth": 1280, "maxHeight": 800, "everyNthFrame": 1})
 
             tasks = [asyncio.create_task(frames()), asyncio.create_task(inputs())]
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

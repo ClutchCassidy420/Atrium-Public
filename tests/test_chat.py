@@ -63,9 +63,15 @@ class Fake(BaseHTTPRequestHandler):
             if not self.api_ok():
                 return self.reply(401)
             rid = "run_%d" % (len(RUNS) + 1)
-            RUNS[rid] = {"run_id": rid, "status": "running", "session_id": body.get("session_id"), "output": None, "pending_controls": []}
+            RUNS[rid] = {"run_id": rid, "status": "running", "session_id": body.get("session_id"), "output": None, "pending_controls": [], "body": body}
             SESSIONS.setdefault(body["session_id"], {"id": body["session_id"], "title": "t", "message_count": 1})
             return self.reply(200, {"run_id": rid, "status": "started"})
+        if p.startswith("/v1/runs/") and p.endswith("/approval"):
+            run = RUNS.get(p.split("/")[3])
+            if not run or not self.api_ok():
+                return self.reply(404)
+            run.setdefault("approvals", []).append(body)
+            return self.reply(200, {"object": "hermes.run.approval_response", "run_id": run["run_id"], "choice": body.get("choice"), "resolved": 1})
         if p.startswith("/v1/runs/") and p.endswith("/steer"):
             run = RUNS.get(p.split("/")[3])
             if not run or not self.api_ok():
@@ -219,6 +225,27 @@ def test_only_the_owner_of_a_chat_can_find_its_working_turn(chat):
     assert chat.get(P + "/sessions/%s/run" % sid).status_code == 401
 
 
+def test_the_chat_list_learns_which_chats_are_working_or_waiting(chat):
+    chat.as_("bob", PW2, "10.5.0.40")
+    assert chat.get(P + "/sessions/active").json() == {"sessions": {}}
+    busy = send(chat, "atrium-chat-bobdots1").json()["run_id"]
+    waits = send(chat, "atrium-chat-bobdots2").json()["run_id"]
+    done = send(chat, "atrium-chat-bobdots3").json()["run_id"]
+    RUNS[waits]["pending_controls"] = [{"request_id": "r1"}]
+    RUNS[done]["status"] = "completed"
+    got = chat.get(P + "/sessions/active").json()["sessions"]
+    assert got == {"atrium-chat-bobdots1": "working", "atrium-chat-bobdots2": "approval"}
+    assert chat.app.state.chat_owners.active.get("atrium-chat-bobdots3") is None          # an ended run is forgotten
+    del RUNS[busy]                                                                          # the agent restarted
+    assert chat.get(P + "/sessions/active").json()["sessions"] == {"atrium-chat-bobdots2": "approval"}
+    chat.as_("carol", PW2, "10.5.0.41")
+    assert chat.get(P + "/sessions/active").json() == {"sessions": {}}                     # someone else's chats stay hidden
+    chat.as_("alice", PW, "10.5.0.42")
+    assert chat.get(P + "/sessions/active").json()["sessions"] == {"atrium-chat-bobdots2": "approval"}   # an owner sees every chat
+    chat.post("/logout", headers=H)
+    assert chat.get(P + "/sessions/active").status_code == 401
+
+
 def test_a_recorded_run_from_another_session_is_not_handed_out(chat):
     chat.as_("bob", PW2, "10.5.0.34")
     sid = "atrium-chat-bobwork3"
@@ -232,6 +259,7 @@ def test_unclaimed_older_chats_are_for_owners_only(chat):
     SESSIONS["atrium-chat-oldone1"] = {"id": "atrium-chat-oldone1", "title": "old", "message_count": 4}
     chat.as_("bob", PW2, "10.5.0.5")
     assert send(chat, "atrium-chat-oldone1").status_code == 403
+    assert chat.get("/api/sessions/atrium-chat-oldone1/context").status_code == 404
     assert chat.get("/api/sessions/atrium-chat-oldone1").status_code == 404
     chat.as_("alice", PW, "10.5.0.6")
     assert chat.get("/api/sessions/atrium-chat-oldone1").status_code == 200
@@ -307,6 +335,23 @@ def test_shared_settings_are_for_owners_only(chat):
     assert chat.get(P + "/agent").json()["name"] == "Nova"
 
 
+def test_the_name_has_one_home_once_site_settings_hold_it(chat):
+    import agentkit
+    chat.as_("alice", PW, "10.5.0.17")
+    assert chat.post(P + "/agent", json={"name": "Nova"}, headers=H).status_code == 200
+    site = chat.get("/api/site-settings").json()["values"]
+    assert site["agent_name"] == "Nova"                       # Site shows the name set here, so a save there keeps it
+    try:
+        assert chat.put("/api/site-settings", json=dict(site, brand="Other brand"), headers=H).status_code == 200
+        assert chat.get(P + "/agent").json() == {"name": "Nova", "default": "Assistant", "site": True}
+        refused = chat.post(P + "/agent", json={"name": "Orion"}, headers=H)
+        assert refused.status_code == 409 and "Site" in refused.json()["detail"]
+        assert chat.get(P + "/agent").json()["name"] == "Nova"
+    finally:
+        chat.delete("/api/site-settings", headers=H)
+    assert agentkit.SITE_AGENT_NAME is None and chat.get(P + "/agent").json()["site"] is False
+
+
 def test_push_and_phone_app_routes_are_off_for_now(chat):
     chat.as_("alice", PW, "10.5.0.16")
     for path in ("/push/key", "/push/status", "/sw.js", "/manifest.webmanifest", "/icon-192.png", "/settings/notify"):
@@ -329,7 +374,7 @@ def test_the_browser_rules_allow_recorded_audio_and_nothing_wild(chat):
 def test_chat_page_is_registered_in_the_agent_section(chat):
     chat.as_("bob", PW2, "10.5.0.18")
     cfg_js = chat.get("/shell-config.js").text
-    assert '"label": "Casual chat"' in cfg_js and '"group": "Agent"' in cfg_js
+    assert '"label": "Chat"' in cfg_js and '"group": "Agent"' in cfg_js
     assert chat.get("/chat").status_code == 200
     assert chat.get("/static/pages/chat/index.js").status_code == 200 and chat.get("/static/pages/chat/style.css").status_code == 200
 
@@ -396,3 +441,42 @@ def test_voice_choice_is_listed_saved_and_checked(chat):
     assert chat.post(P + "/voice", json={"voice": "af_bella"}, headers=H).json() == {"voice": "af_bella"}
     assert chat.get(P + "/voice").json()["voice"] == "af_bella"
     assert chat.post(P + "/speak", json={"text": "   "}, headers=H).status_code in (400, 422)
+
+
+def test_an_approval_can_be_answered_all_four_ways_and_a_denial_reason_rides_on(chat):
+    chat.as_("alice", PW, "10.5.0.60")
+    sid = "atrium-chat-aliceappr1"
+    rid = send(chat, sid).json()["run_id"]
+    RUNS[rid]["pending_controls"] = [{"request_id": "r1", "command": "rm -rf build", "choices": ["once", "session", "always", "deny"]}]
+    for choice in ("once", "session", "always"):
+        r = chat.post(P + "/runs/%s/approval" % rid, json={"request_id": "r1", "choice": choice}, headers=H)
+        assert r.status_code == 200 and r.json()["ok"] is True
+        sent = RUNS[rid]["approvals"][-1]
+        assert sent["choice"] == choice and "reason" not in sent        # the approval call itself carries no reason
+    # a denial with a reason: the reason rides on as a steer, so the agent hears why
+    r = chat.post(P + "/runs/%s/approval" % rid, json={"request_id": "r1", "choice": "deny", "reason": "  we already did this  "}, headers=H)
+    assert r.status_code == 200
+    assert RUNS[rid]["approvals"][-1]["choice"] == "deny" and "reason" not in RUNS[rid]["approvals"][-1]
+    assert RUNS[rid]["steers"][-1] == "The user denied that command. Reason: we already did this"
+    # a denial without a reason sends nothing else
+    before = len(RUNS[rid]["steers"])
+    assert chat.post(P + "/runs/%s/approval" % rid, json={"request_id": "r1", "choice": "deny"}, headers=H).status_code == 200
+    assert len(RUNS[rid]["steers"]) == before
+    # a too-long reason, a non-text reason and an unknown choice are refused before anything is sent
+    assert chat.post(P + "/runs/%s/approval" % rid, json={"request_id": "r1", "choice": "deny", "reason": "x" * 401}, headers=H).status_code == 422
+    assert chat.post(P + "/runs/%s/approval" % rid, json={"request_id": "r1", "choice": "deny", "reason": 5}, headers=H).status_code == 422
+    assert chat.post(P + "/runs/%s/approval" % rid, json={"request_id": "r1", "choice": "maybe"}, headers=H).status_code == 422
+    assert len(RUNS[rid]["approvals"]) == 5
+
+
+def test_context_reading():
+    from chatmount import context_reading
+    cfg = {"model": "small", "model_context_length": 4096}
+    session = {"model": "small", "input_tokens": 99999}
+    assert context_reading(session, cfg) == {}
+    session["model_config"] = '{"_usage_anchor":{"prompt_tokens":100,"completion_tokens":12}}'
+    assert context_reading(session, cfg) == {"used": 112, "limit": 4096}
+    session["model"] = "other"
+    assert context_reading(session, cfg) == {"used": 112, "limit": None}
+    session["model_config"] = "bad"
+    assert context_reading(session, cfg) == {}

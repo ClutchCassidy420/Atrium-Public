@@ -16,14 +16,20 @@ but the catalogue does not list Anthropic. Choosing one needs an explicit yes (c
 and can be limited in time.
 
 Routes:
-  GET  /models    {"current": {...}, "local": {...}, "cloud": [...]}
+  GET  /models    {"current": {...}, "local": {...}, "cloud": [...], "hidden": [...], "backups": [...]}
   POST /models    {"kind": "local"|"cloud", "provider": str, "id": str, "minutes": int, "confirm": bool}
+  GET  /models/hidden    {"hidden": [...]}                    models kept out of the lists above (an owner's decluttering)
+  POST /models/hidden    {"hidden": [...]}                    replaces the whole hidden list
+  POST /models/backups   {"backups": [{"provider", "model"}, ...]}   the person's backup models, in order (up to 5)
 """
 from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
+import os
 import time
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -34,6 +40,8 @@ import chat_model
 
 router = APIRouter()
 LOCAL_PROVIDERS = ("custom", "ollama", "lmstudio")
+HIDDEN_MAX = 50
+BACKUPS_MAX = 5
 
 
 class Pick(BaseModel):
@@ -42,6 +50,19 @@ class Pick(BaseModel):
     id: str = Field(default="", max_length=240)
     minutes: int = Field(default=60, ge=0, le=1440)       # paid models only; 0 = until switched back
     confirm: bool = False
+
+
+class HiddenBody(BaseModel):
+    hidden: list[str] = Field(default_factory=list)
+
+
+class BackupEntry(BaseModel):
+    provider: str = Field(min_length=1, max_length=80)
+    model: str = Field(min_length=1, max_length=240)
+
+
+class BackupsBody(BaseModel):
+    backups: list[BackupEntry] = Field(default_factory=list)
 
 
 def on_this_machine(p: dict) -> bool:
@@ -82,6 +103,38 @@ def providers_of(catalog) -> list:
             if p is not home and not p.get("api_url") and models and all(m == default for m in models):
                 p["_local_alias"] = True
     return providers
+
+
+def _hidden_path() -> Path:
+    base = chat_model.DATA if chat_model.DATA is not None else Path(os.environ.get("DATA_DIR", "/data"))
+    return base / "model-hidden.json"
+
+
+def _atomic_json(path: Path, value) -> None:
+    """Write beside the target and swap it in, so a crash never leaves a half-written file."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(value, handle, ensure_ascii=False)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def hidden_models() -> list:
+    """The model ids kept out of the picker. A missing or damaged file hides nothing."""
+    try:
+        value = json.loads(_hidden_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    ids = value.get("hidden") if isinstance(value, dict) else None
+    if not isinstance(ids, list):
+        return []
+    return [str(i) for i in ids if isinstance(i, str) and chat_model.NAME.fullmatch(i)][:HIDDEN_MAX]
 
 
 def _hermes():
@@ -145,6 +198,15 @@ async def _state(user: str) -> dict:
     host = await _host_models()
     local = dict(host, source="host") if host is not None else {"source": "agent", "models": _agent_models(providers), "active": None, "job": None}
     cloud = _cloud_models(providers)
+    hidden = hidden_models()
+    hidden_l = {h.lower() for h in hidden}
+    local["models"] = [m for m in local["models"] if str(m.get("id", "")).lower() not in hidden_l]
+    cloud = [dict(p, models=[m for m in p["models"] if m["id"].lower() not in hidden_l]) for p in cloud]
+    cloud = [p for p in cloud if p["models"]]
+    backupable = [{"provider": m["provider"], "id": m["id"], "label": m["label"]}
+                  for m in _agent_models(providers) if m["id"].lower() not in hidden_l]
+    backupable += [{"provider": p["id"], "id": m["id"], "label": m["label"] + " (" + p["label"] + ")"}
+                   for p in cloud for m in p["models"]]
     mine = chat_model.selection(user)
     legacy = await asyncio.to_thread(engine_state)
 
@@ -169,7 +231,8 @@ async def _state(user: str) -> dict:
         current = {"kind": "local", "provider": "", "id": local["active"], "label": name}
     else:
         current = {"kind": "local", "provider": "", "id": "", "label": "Server default"}
-    return {"current": current, "local": local, "cloud": cloud}
+    return {"current": current, "local": local, "cloud": cloud, "hidden": hidden,
+            "backups": list(mine.get("backups") or []), "backupable": backupable}
 
 
 def _count(n, one, many) -> str:
@@ -205,6 +268,61 @@ def _back_to_local() -> None:
 @router.get("/models")
 async def models(request: Request) -> dict:
     return await _state(request.state.who["user"])
+
+
+@router.get("/models/hidden")
+def get_hidden() -> dict:
+    return {"hidden": hidden_models()}
+
+
+@router.post("/models/hidden")
+def set_hidden(body: HiddenBody) -> dict:
+    ids: list[str] = []
+    for item in body.hidden or []:
+        key = item.strip()
+        if not chat_model.NAME.fullmatch(key):
+            raise HTTPException(400, "A hidden model name is not acceptable.")
+        if key not in ids:
+            ids.append(key)
+    if len(ids) > HIDDEN_MAX:
+        raise HTTPException(400, "At most %d models can be hidden." % HIDDEN_MAX)
+    _atomic_json(_hidden_path(), {"hidden": ids})
+    return {"hidden": ids}
+
+
+@router.post("/models/backups")
+async def set_backups(body: BackupsBody, request: Request) -> dict:
+    """Keep an ordered list of backup models: when the person's chosen model refuses a run, the next one answers (chat_backend)."""
+    user = request.state.who["user"]
+    mine = chat_model.selection(user)
+    providers = await _catalog()
+    hidden_l = {h.lower() for h in hidden_models()}
+    offered = {(m["provider"], m["id"]) for m in _agent_models(providers) if m["id"].lower() not in hidden_l}
+    offered |= {(p["id"], m["id"]) for p in _cloud_models(providers) for m in p["models"] if m["id"].lower() not in hidden_l}
+    primary = (mine.get("provider"), mine.get("model"))
+    backups: list[dict] = []
+    seen = set()
+    for entry in body.backups or []:
+        pair = (entry.provider.strip(), entry.model.strip())
+        if not chat_model.NAME.fullmatch(pair[0]) or not chat_model.NAME.fullmatch(pair[1]):
+            raise HTTPException(400, "A backup model name is not acceptable.")
+        if pair == primary:
+            raise HTTPException(409, "That is the model you already answer with.")
+        if pair not in offered:
+            raise HTTPException(409, "Choose one of the listed models.")
+        if pair in seen:
+            continue
+        seen.add(pair)
+        backups.append({"provider": pair[0], "model": pair[1]})
+    if len(backups) > BACKUPS_MAX:
+        raise HTTPException(400, "At most %d backup models." % BACKUPS_MAX)
+    keep = dict(mine) if mine else {"engine": "local"}
+    keep["backups"] = backups
+    try:
+        await asyncio.to_thread(chat_model.save, user, keep)
+    except ValueError:
+        raise HTTPException(400, "The backup list is not acceptable.") from None
+    return await _state(user)
 
 
 @router.post("/models")

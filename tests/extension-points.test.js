@@ -36,7 +36,7 @@ async function settings(hash, setup) {
   // 1. with no additions the page is exactly the core sections
   let w = await settings("#model", () => {});
   let names = [...w.document.querySelectorAll(".ats-navitem")].map(b => b.textContent);
-  assert.ok(names.some(t => /Chat model/.test(t)));
+  assert.ok(names.some(t => /Model/.test(t)));
 
   // 2. an addition shows up and works; a malformed one and one that reuses a core id are ignored; "replaces" takes a core section out
   w = await settings("#added", win => {
@@ -51,7 +51,7 @@ async function settings(hash, setup) {
   names = [...w.document.querySelectorAll(".ats-navitem")].map(b => b.textContent);
   assert.ok(names.some(t => /Added/.test(t)) && names.some(t => /Swapped/.test(t)));
   assert.ok(!names.some(t => /Hijack|Broken/.test(t)), "a section that reuses a core id or has no parts is ignored");
-  assert.ok(!names.some(t => /Chat model/.test(t)), "replaces removes the core section it names");
+  assert.ok(!names.some(t => /Model/.test(t)), "replaces removes the core section it names");
   assert.ok(names.some(t => /General/.test(t)), "the core General section is untouched");
   assert.ok(w.document.querySelector("#extra"), "the added section renders its part");
 
